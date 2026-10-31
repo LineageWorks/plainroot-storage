@@ -1,0 +1,6 @@
+PLAINROOT_STORAGE_CLIENT_0.1 {
+  global:
+    plainroot_storage_client_*;
+  local:
+    *;
+};

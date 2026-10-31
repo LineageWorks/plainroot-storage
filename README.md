@@ -49,9 +49,10 @@ state.
 
 ## Build
 
-The private build dependencies are libudev, libmount, and the C++ thread
-library. Public consumers need only the installed header and
-`plainroot-storage` pkg-config module:
+The private build dependencies are libudev, libmount, libsystemd, and the C++
+thread library. The catalog and D-Bus client are separate shared libraries.
+The client parses `plainroot-storaged` snapshots over `sd-bus`, without GIO or
+GLib. Public consumers use the matching headers and pkg-config modules:
 
 ```sh
 meson setup build --prefix=/usr
@@ -59,7 +60,23 @@ meson compile -C build
 meson test -C build --print-errorlogs
 meson install -C build
 pkg-config --cflags --libs plainroot-storage
+pkg-config --cflags --libs plainroot-storage-client
 ```
+
+The `plainroot-storage-client` module offers an asynchronous typed client for
+`plainroot-storaged`. It owns an `sd-bus` worker thread and exposes a borrowed
+pollable eventfd; call `plainroot_storage_client_dispatch_v1()` on the thread
+that created the client to deliver coalesced snapshot callbacks there. The
+callback receives an immutable snapshot, which can be retained independently.
+Explicit refresh requests ask the service for another full snapshot without
+performing a host-device rescan. Service method errors are returned by
+`dispatch` and do not cause a tight retry loop; explicitly request another
+snapshot to retry. A replacement service owner triggers a full rescan request
+and can start a fresh catalog revision sequence. The isolated test covers
+service restart with a reset revision and snapshot delivery when a later
+request fails. If the bus connection itself terminates, recreate the client
+after the bus is available again. See `include/plainroot/storage/client.h` for
+the threading and ownership contract.
 
 The catalog watcher test creates and removes a temporary `tmpfs` mount in a
 private user and mount namespace. The host mount namespace is not changed. The

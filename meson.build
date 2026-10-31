@@ -15,6 +15,7 @@ project(
 udev_dep = dependency('libudev', method: 'pkg-config')
 mount_dep = dependency('mount', method: 'pkg-config')
 threads_dep = dependency('threads')
+systemd_dep = dependency('libsystemd', method: 'pkg-config')
 public_inc = include_directories('include')
 
 storage_library = library(
@@ -38,6 +39,12 @@ install_headers(
   subdir: 'plainroot/storage',
 )
 
+install_headers(
+  'include/plainroot/storage/client_export.h',
+  'include/plainroot/storage/client.h',
+  subdir: 'plainroot/storage',
+)
+
 pkg = import('pkgconfig')
 pkg.generate(
   storage_library,
@@ -46,6 +53,45 @@ pkg.generate(
   version: meson.project_version(),
   subdirs: '.',
   requires_private: [udev_dep, mount_dep],
+)
+
+storage_client_library = shared_library(
+  'plainroot-storage-client',
+  'src/storage_client.cpp',
+  include_directories: public_inc,
+  dependencies: systemd_dep,
+  cpp_args: ['-DPLAINROOT_STORAGE_CLIENT_BUILD', '-fvisibility-inlines-hidden'],
+  gnu_symbol_visibility: 'hidden',
+  version: meson.project_version(),
+  soversion: '0',
+  link_args: ['-Wl,--version-script=' +
+    (meson.current_source_dir() / 'plainroot-storage-client.map')],
+  link_depends: files('plainroot-storage-client.map'),
+  install: true,
+)
+
+pkg.generate(
+  storage_client_library,
+  name: 'plainroot-storage-client',
+  description: 'Asynchronous sd-bus client for Plainroot storage snapshots',
+  version: meson.project_version(),
+  subdirs: '.',
+  requires_private: ['plainroot-storage >= 0.1.0', systemd_dep],
+)
+
+storage_client_tests = executable(
+  'plainroot-storage-client-tests',
+  'tests/storage_client_test.cpp',
+  include_directories: public_inc,
+  dependencies: systemd_dep,
+  link_with: storage_client_library,
+)
+test(
+  'Storage client receives snapshots and change notifications',
+  find_program('bash'),
+  args: [files('tests/run_storage_client_test.sh'),
+         storage_client_tests.full_path()],
+  timeout: 15,
 )
 
 executable(
