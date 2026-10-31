@@ -20,7 +20,7 @@ public_inc = include_directories('include')
 storage_library = library(
   'plainroot-storage',
   'src/storage.cpp',
-  include_directories: public_inc,
+  include_directories: [public_inc, include_directories('src')],
   dependencies: [udev_dep, mount_dep, threads_dep],
   cpp_args: ['-DPLAINROOT_STORAGE_BUILD', '-fvisibility-inlines-hidden'],
   gnu_symbol_visibility: 'hidden',
@@ -70,3 +70,11 @@ test(
          storage_catalog_mount_watch_tests.full_path()],
   timeout: 30,
 )
+
+storage_device_event_tests = executable(
+  'plainroot-storage-device-event-tests',
+  'tests/device_events_test.cpp',
+  include_directories: [public_inc, include_directories('src')],
+  link_with: storage_library,
+)
+test('Storage catalog device event identity handling', storage_device_event_tests)

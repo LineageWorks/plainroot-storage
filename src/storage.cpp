@@ -1,5 +1,7 @@
 #include <plainroot/storage/storage.h>
 
+#include "device_events.hpp"
+
 #include <libmount/libmount.h>
 #include <libudev.h>
 
@@ -24,7 +26,6 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -72,56 +73,6 @@ struct MountRecord {
   uint32_t major_number = 0;
   uint32_t minor_number = 0;
   uint32_t flags = 0;
-};
-
-struct IdRegistry {
-  uint64_t next = 0;
-  std::unordered_map<std::string, std::string> ids;
-  std::unordered_set<std::string> active;
-
-  std::string get(std::string key, char prefix) {
-    active.insert(key);
-    auto found = ids.find(key);
-    if (found != ids.end()) return found->second;
-    std::string id(1, prefix);
-    id.push_back('-');
-    id += std::to_string(++next);
-    ids.emplace(std::move(key), id);
-    return id;
-  }
-
-  void invalidate_device(std::string_view identity) {
-    for (char kind : {'D', 'B', 'V'}) {
-      std::string prefix(1, kind);
-      prefix.push_back('|');
-      prefix.append(identity);
-      for (auto it = ids.begin(); it != ids.end();) {
-        if (it->first.starts_with(prefix)) {
-          active.erase(it->first);
-          it = ids.erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
-  }
-
-  void finish_scan(bool devices_complete, bool mounts_complete) {
-    for (auto it = ids.begin(); it != ids.end();) {
-      const bool device_entity =
-          !it->first.empty() && (it->first.front() == 'D' ||
-                                 it->first.front() == 'B' ||
-                                 it->first.front() == 'V');
-      const bool mount_entity = !it->first.empty() && it->first.front() == 'M';
-      const bool can_prune = (device_entity && devices_complete) ||
-                             (mount_entity && mounts_complete);
-      if (can_prune && active.find(it->first) == active.end())
-        it = ids.erase(it);
-      else
-        ++it;
-    }
-    active.clear();
-  }
 };
 
 struct DeviceOwner {
@@ -179,22 +130,17 @@ bool parse_u64(const char *text, uint64_t &value) {
   return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
-std::string device_identity(udev_device *device) {
-  const dev_t devnum = udev_device_get_devnum(device);
-  const auto initialized = udev_device_get_usec_since_initialized(device);
-  std::string key = std::to_string(major(devnum));
-  key.push_back(':');
-  key += std::to_string(minor(devnum));
-  key.push_back('|');
-  key += std::to_string(initialized);
-  return key;
-}
-
 std::string entity_identity(char kind, std::string_view identity) {
   std::string key(1, kind);
   key.push_back('|');
   key.append(identity);
   return key;
+}
+
+std::string device_identity(udev_device *device) {
+  return plainroot::storage::detail::device_identity(
+      udev_device_get_devnum(device),
+      udev_device_get_usec_since_initialized(device));
 }
 
 void append_part(std::string &key, std::string_view part) {
@@ -261,7 +207,7 @@ struct plainroot_storage_catalog {
   uint32_t pending_change_flags = 0;
   uint64_t next_revision = 0;
   plainroot_storage_snapshot *latest_snapshot = nullptr;
-  IdRegistry ids;
+  plainroot::storage::detail::IdRegistry ids;
 };
 
 namespace {
@@ -591,10 +537,14 @@ uint32_t drain_udev_events(plainroot_storage_catalog *catalog) {
   for (;;) {
     udev_device *device =
         udev_monitor_receive_device(catalog->udev_monitor_handle);
-    if (device == nullptr) break;
-    flags |= PLAINROOT_STORAGE_CHANGE_BLOCK_DEVICES;
-    if (value_or_empty(udev_device_get_action(device)) == "remove")
-      catalog->ids.invalidate_device(device_identity(device));
+    if (device == nullptr)
+      break;
+    const char *event_action = udev_device_get_action(device);
+    const std::string_view action = event_action == nullptr ? "" : event_action;
+    const std::string identity =
+        action == "remove" ? device_identity(device) : "";
+    flags |= plainroot::storage::detail::process_device_event(action, identity,
+                                                              catalog->ids);
     udev_device_unref(device);
   }
   return flags;

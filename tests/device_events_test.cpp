@@ -1,0 +1,63 @@
+#include "device_events.hpp"
+
+#include <sys/sysmacros.h>
+
+#include <cstdio>
+#include <string>
+
+namespace {
+
+#define CHECK(expression)                                                      \
+  do {                                                                         \
+    if (!(expression)) {                                                       \
+      std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__,  \
+                   #expression);                                               \
+      return 1;                                                                \
+    }                                                                          \
+  } while (false)
+
+} // namespace
+
+int main() {
+  using plainroot::storage::detail::device_identity;
+  using plainroot::storage::detail::IdRegistry;
+  using plainroot::storage::detail::process_device_event;
+
+  const std::string old_identity = device_identity(makedev(8, 7), 1000);
+  const std::string other_identity = device_identity(makedev(8, 8), 1000);
+  const std::string new_incarnation = device_identity(makedev(8, 7), 2000);
+
+  CHECK(old_identity == "8:7|1000");
+  CHECK(other_identity != old_identity);
+  CHECK(new_incarnation != old_identity);
+
+  IdRegistry registry;
+  const std::string drive_key = "D|" + old_identity;
+  const std::string block_key = "B|" + old_identity;
+  const std::string volume_key = "V|" + old_identity + "|8:ext4";
+  const std::string other_key = "B|" + other_identity;
+  const std::string new_incarnation_key = "B|" + new_incarnation;
+  const std::string drive_id = registry.get(drive_key, 'D');
+  const std::string block_id = registry.get(block_key, 'B');
+  const std::string volume_id = registry.get(volume_key, 'V');
+  const std::string other_id = registry.get(other_key, 'B');
+  const std::string new_incarnation_id = registry.get(new_incarnation_key, 'B');
+
+  CHECK(process_device_event("add", old_identity, registry) ==
+        PLAINROOT_STORAGE_CHANGE_BLOCK_DEVICES);
+  CHECK(registry.get(block_key, 'B') == block_id);
+  CHECK(process_device_event("change", old_identity, registry) ==
+        PLAINROOT_STORAGE_CHANGE_BLOCK_DEVICES);
+  CHECK(registry.get(block_key, 'B') == block_id);
+
+  CHECK(process_device_event("remove", old_identity, registry) ==
+        PLAINROOT_STORAGE_CHANGE_BLOCK_DEVICES);
+  CHECK(registry.get(drive_key, 'D') != drive_id);
+  CHECK(registry.get(block_key, 'B') != block_id);
+  CHECK(registry.get(volume_key, 'V') != volume_id);
+  CHECK(registry.get(other_key, 'B') == other_id);
+  CHECK(registry.get(new_incarnation_key, 'B') == new_incarnation_id);
+
+  std::puts("plainroot-storage device event handling: passed");
+  return 0;
+}
