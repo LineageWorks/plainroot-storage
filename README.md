@@ -84,8 +84,9 @@ test is skipped when unprivileged user or mount namespaces are unavailable;
 physical removable-device hotplug still needs separate runtime verification.
 The device-event unit test covers identity construction, add/change handling,
 removal invalidation, and preservation of unrelated or newer device
-incarnations. It does not test udev monitor delivery or replace physical
-hotplug verification.
+incarnations. It also verifies that incomplete scans preserve device and mount
+IDs while later complete scans prune absent entries. It does not test udev
+monitor delivery or replace physical hotplug verification.
 
 ## Read-only inspection
 

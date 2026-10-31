@@ -58,6 +58,37 @@ int main() {
   CHECK(registry.get(other_key, 'B') == other_id);
   CHECK(registry.get(new_incarnation_key, 'B') == new_incarnation_id);
 
+  IdRegistry partial_devices;
+  const std::string partial_drive_key = "D|" + old_identity;
+  const std::string partial_block_key = "B|" + old_identity;
+  const std::string partial_volume_key = "V|" + old_identity + "|8:ext4";
+  const std::string partial_drive_id =
+      partial_devices.get(partial_drive_key, 'D');
+  const std::string partial_block_id =
+      partial_devices.get(partial_block_key, 'B');
+  const std::string partial_volume_id =
+      partial_devices.get(partial_volume_key, 'V');
+  partial_devices.finish_scan(true, true);
+  partial_devices.finish_scan(false, true);
+  CHECK(partial_devices.get(partial_drive_key, 'D') == partial_drive_id);
+  CHECK(partial_devices.get(partial_block_key, 'B') == partial_block_id);
+  CHECK(partial_devices.get(partial_volume_key, 'V') == partial_volume_id);
+  partial_devices.finish_scan(true, true);
+  partial_devices.finish_scan(true, true);
+  CHECK(partial_devices.get(partial_drive_key, 'D') != partial_drive_id);
+  CHECK(partial_devices.get(partial_block_key, 'B') != partial_block_id);
+  CHECK(partial_devices.get(partial_volume_key, 'V') != partial_volume_id);
+
+  IdRegistry partial_mounts;
+  const std::string mount_key = "M|31|1|0:1|tmpfs";
+  const std::string mount_id = partial_mounts.get(mount_key, 'M');
+  partial_mounts.finish_scan(true, true);
+  partial_mounts.finish_scan(true, false);
+  CHECK(partial_mounts.get(mount_key, 'M') == mount_id);
+  partial_mounts.finish_scan(true, true);
+  partial_mounts.finish_scan(true, true);
+  CHECK(partial_mounts.get(mount_key, 'M') != mount_id);
+
   std::puts("plainroot-storage device event handling: passed");
   return 0;
 }
