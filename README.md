@@ -11,7 +11,9 @@ first storage milestone for PlainrootDE and does not mount or unmount anything.
   scanner does not open raw device nodes, so a stalled device cannot hold up
   catalog shutdown. Missing udev metadata is not treated as proof that a device
   has no filesystem. Direct probing is deferred until it can run behind a
-  bounded storage-service lifecycle.
+  bounded storage-service lifecycle. A block device with no cached
+  `ID_FS_TYPE` is marked with `FILESYSTEM_METADATA_UNAVAILABLE`; it is not
+  reported as a confirmed filesystem-free device.
 - `libmount` parses and monitors `/proc/self/mountinfo`.
 - A scanner thread reconciles device and mount change hints into immutable,
   revisioned snapshots. Applications poll a borrowed eventfd and dispatch
@@ -37,7 +39,10 @@ collected or exposed because they can contain credentials. A mount's `source`
 is populated only when its device number matches a discovered block device;
 then it contains that device's udev-provided node path. Network, FUSE, and
 unmatched mount sources are empty. A snapshot marked `PARTIAL` carries a
-warning count for incomplete device enumeration or mount-table parsing.
+warning count for incomplete device enumeration, a missing partition-parent
+relationship, or mount-table parsing. A partition whose disk parent is
+unavailable is reported without a drive relationship; it is never presented
+as its own drive.
 `/proc/self/mountinfo` describes only the caller's mount namespace. Device and
 mount notifications are hints; the latest full snapshot is the reconciled
 state.

@@ -65,6 +65,9 @@ typedef enum plainroot_storage_block_device_flags_v1 {
   PLAINROOT_STORAGE_BLOCK_REMOVABLE = 1u << 2,
   PLAINROOT_STORAGE_BLOCK_FILESYSTEM_RECOGNIZED = 1u << 3,
   PLAINROOT_STORAGE_BLOCK_MOUNTED = 1u << 4,
+  /* No cached ID_FS_TYPE is available. This does not prove the device has no
+   * filesystem; mount eligibility requires service-side revalidation. */
+  PLAINROOT_STORAGE_BLOCK_FILESYSTEM_METADATA_UNAVAILABLE = 1u << 5,
 } plainroot_storage_block_device_flags_v1;
 
 typedef enum plainroot_storage_volume_flags_v1 {

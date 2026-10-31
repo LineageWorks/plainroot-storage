@@ -427,14 +427,23 @@ std::unique_ptr<plainroot_storage_snapshot> build_snapshot(
         if (value_or_empty(devtype) == "partition") {
           udev_device *parent = udev_device_get_parent_with_subsystem_devtype(
               device.value, "block", "disk");
-          if (parent != nullptr) drive_device = parent;
+          if (parent == nullptr) {
+            drive_device = nullptr;
+            snapshot->info.flags |= PLAINROOT_STORAGE_SNAPSHOT_PARTIAL;
+            ++snapshot->info.warning_count;
+          } else {
+            drive_device = parent;
+          }
         }
-        ensure_drive(catalog, snapshot.get(), drive_device, drive_ids);
+        if (drive_device != nullptr)
+          ensure_drive(catalog, snapshot.get(), drive_device, drive_ids);
 
         BlockRecord block;
         const std::string identity = device_identity(device.value);
         block.id = id_for(catalog, 'B', identity);
-        const char *drive_syspath = udev_device_get_syspath(drive_device);
+        const char *drive_syspath = drive_device == nullptr
+                                        ? nullptr
+                                        : udev_device_get_syspath(drive_device);
         if (drive_syspath != nullptr) {
           const auto found = drive_ids.find(drive_syspath);
           if (found != drive_ids.end()) block.drive_id = found->second;
@@ -450,9 +459,9 @@ std::unique_ptr<plainroot_storage_snapshot> build_snapshot(
         if (value_or_empty(udev_device_get_sysattr_value(device.value, "ro")) ==
             "1")
           block.flags |= PLAINROOT_STORAGE_BLOCK_READ_ONLY;
-        if (value_or_empty(udev_device_get_sysattr_value(drive_device,
-                                                         "removable")) ==
-            "1")
+        if (drive_device != nullptr &&
+            value_or_empty(udev_device_get_sysattr_value(drive_device,
+                                                         "removable")) == "1")
           block.flags |= PLAINROOT_STORAGE_BLOCK_REMOVABLE;
         uint64_t sectors = 0;
         if (parse_u64(udev_device_get_sysattr_value(device.value, "size"),
@@ -472,6 +481,9 @@ std::unique_ptr<plainroot_storage_snapshot> build_snapshot(
         const bool recognized = !fs_type.empty();
         if (recognized)
           block.flags |= PLAINROOT_STORAGE_BLOCK_FILESYSTEM_RECOGNIZED;
+        else
+          block.flags |=
+              PLAINROOT_STORAGE_BLOCK_FILESYSTEM_METADATA_UNAVAILABLE;
         const uint64_t dev_key =
             (static_cast<uint64_t>(block.major_number) << 32) |
             block.minor_number;
