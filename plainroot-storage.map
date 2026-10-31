@@ -1,0 +1,6 @@
+PLAINROOT_STORAGE_0.1 {
+  global:
+    plainroot_storage_*;
+  local:
+    *;
+};

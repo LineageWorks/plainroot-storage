@@ -1,0 +1,58 @@
+project(
+  'plainroot-storage', ['c', 'cpp'],
+  version: '0.1.0',
+  license: 'LGPL-3.0-or-later',
+  license_files: ['LICENSE', 'COPYING'],
+  meson_version: '>= 1.3.0',
+  default_options: [
+    'warning_level=3',
+    'c_std=c11',
+    'cpp_std=c++23',
+    'default_library=shared',
+  ],
+)
+
+udev_dep = dependency('libudev', method: 'pkg-config')
+mount_dep = dependency('mount', method: 'pkg-config')
+threads_dep = dependency('threads')
+public_inc = include_directories('include')
+
+storage_library = library(
+  'plainroot-storage',
+  'src/storage.cpp',
+  include_directories: public_inc,
+  dependencies: [udev_dep, mount_dep, threads_dep],
+  cpp_args: ['-DPLAINROOT_STORAGE_BUILD', '-fvisibility-inlines-hidden'],
+  gnu_symbol_visibility: 'hidden',
+  version: meson.project_version(),
+  soversion: '0',
+  link_args: ['-Wl,--version-script=' +
+    (meson.current_source_dir() / 'plainroot-storage.map')],
+  link_depends: files('plainroot-storage.map'),
+  install: true,
+)
+
+install_headers(
+  'include/plainroot/storage/export.h',
+  'include/plainroot/storage/storage.h',
+  subdir: 'plainroot/storage',
+)
+
+pkg = import('pkgconfig')
+pkg.generate(
+  storage_library,
+  name: 'plainroot-storage',
+  description: 'Read-only device, filesystem, and mount catalog for PlainrootDE',
+  version: meson.project_version(),
+  subdirs: '.',
+  requires_private: [udev_dep, mount_dep],
+)
+
+executable(
+  'plainroot-storage-inspect',
+  'src/storage_inspect.cpp',
+  include_directories: public_inc,
+  link_with: storage_library,
+  dependencies: threads_dep,
+  install: true,
+)
