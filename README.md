@@ -56,9 +56,15 @@ library. Public consumers need only the installed header and
 ```sh
 meson setup build --prefix=/usr
 meson compile -C build
+meson test -C build --print-errorlogs
 meson install -C build
 pkg-config --cflags --libs plainroot-storage
 ```
+
+The catalog watcher test creates and removes a temporary `tmpfs` mount in a
+private user and mount namespace. The host mount namespace is not changed. The
+test is skipped when unprivileged user or mount namespaces are unavailable;
+physical removable-device hotplug still needs separate runtime verification.
 
 ## Read-only inspection
 

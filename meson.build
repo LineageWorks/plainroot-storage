@@ -56,3 +56,17 @@ executable(
   dependencies: threads_dep,
   install: true,
 )
+
+storage_catalog_mount_watch_tests = executable(
+  'plainroot-storage-catalog-mount-watch-tests',
+  'tests/catalog_mount_watch_test.cpp',
+  include_directories: public_inc,
+  link_with: storage_library,
+)
+test(
+  'Storage catalog observes private mount addition and removal',
+  find_program('bash'),
+  args: [files('tests/run_catalog_mount_watch_test.sh'),
+         storage_catalog_mount_watch_tests.full_path()],
+  timeout: 30,
+)
