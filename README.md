@@ -81,12 +81,15 @@ the threading and ownership contract.
 The catalog watcher test creates and removes a temporary `tmpfs` mount in a
 private user and mount namespace. The host mount namespace is not changed. The
 test is skipped when unprivileged user or mount namespaces are unavailable;
-physical removable-device hotplug still needs separate runtime verification.
+physical removable-device hotplug was verified on 2026-11-02 with an unmounted
+USB stick. The live watcher published a complete snapshot without the device
+after removal, then a complete snapshot with its VFAT partition and volume
+after reinsertion. No host mount changed, and the partition remained unmounted.
 The device-event unit test covers identity construction, add/change handling,
 removal invalidation, and preservation of unrelated or newer device
 incarnations. It also verifies that incomplete scans preserve device and mount
-IDs while later complete scans prune absent entries. It does not test udev
-monitor delivery or replace physical hotplug verification.
+IDs while later complete scans prune absent entries. The unit test does not
+exercise udev monitor delivery; the separate live check verifies that path.
 
 ## Read-only inspection
 
