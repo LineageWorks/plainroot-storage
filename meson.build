@@ -87,7 +87,7 @@ storage_client_tests = executable(
   link_with: storage_client_library,
 )
 test(
-  'Storage client receives snapshots and change notifications',
+  'Storage client receives snapshots and operation events',
   find_program('bash'),
   args: [files('tests/run_storage_client_test.sh'),
          storage_client_tests.full_path()],

@@ -23,6 +23,10 @@ typedef enum plainroot_storage_result_v1 {
   PLAINROOT_STORAGE_INCOMPLETE = 8,
   /* The requested entity no longer matches its current device metadata. */
   PLAINROOT_STORAGE_STALE = 9,
+  PLAINROOT_STORAGE_BUSY = 10,
+  PLAINROOT_STORAGE_NOT_FOUND = 11,
+  PLAINROOT_STORAGE_TOO_LATE = 12,
+  PLAINROOT_STORAGE_PERMISSION_DENIED = 13,
 } plainroot_storage_result_v1;
 
 typedef struct plainroot_storage_error_v1 {

@@ -13,12 +13,15 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -291,7 +294,36 @@ plainroot_storage_result_v1 map_bus_error(const sd_bus_error *error,
       *native_code = EINVAL;
     return PLAINROOT_STORAGE_INVALID_ARGUMENT;
   }
+  if (std::strcmp(error->name, "org.plainroot.Storaged.Error.Busy") == 0) {
+    if (native_code != nullptr)
+      *native_code = EBUSY;
+    return PLAINROOT_STORAGE_BUSY;
+  }
+  if (std::strcmp(error->name, "org.plainroot.Storaged.Error.NotFound") == 0) {
+    if (native_code != nullptr)
+      *native_code = ENOENT;
+    return PLAINROOT_STORAGE_NOT_FOUND;
+  }
+  if (std::strcmp(error->name, "org.plainroot.Storaged.Error.TooLate") == 0) {
+    if (native_code != nullptr)
+      *native_code = EALREADY;
+    return PLAINROOT_STORAGE_TOO_LATE;
+  }
   return PLAINROOT_STORAGE_IO_ERROR;
+}
+
+plainroot_storage_result_v1 map_operation_bus_error(const sd_bus_error *error,
+                                                    int *native_code) {
+  if (error != nullptr && error->name != nullptr &&
+      (std::strcmp(error->name, "org.freedesktop.DBus.Error.AccessDenied") ==
+           0 ||
+       std::strcmp(error->name,
+                   "org.freedesktop.DBus.Error.PermissionDenied") == 0)) {
+    if (native_code != nullptr)
+      *native_code = EACCES;
+    return PLAINROOT_STORAGE_PERMISSION_DENIED;
+  }
+  return map_bus_error(error, native_code);
 }
 
 void signal_eventfd(int fd) {
@@ -322,6 +354,52 @@ bool prepare_output(const void *output, uint32_t struct_size,
 
 } // namespace
 
+namespace {
+
+enum class OperationRequestKind : uint32_t {
+  mount = PLAINROOT_STORAGE_CLIENT_OPERATION_MOUNT_REQUEST,
+  unmount = PLAINROOT_STORAGE_CLIENT_OPERATION_UNMOUNT_REQUEST,
+  get = PLAINROOT_STORAGE_CLIENT_OPERATION_GET_REQUEST,
+  cancel = PLAINROOT_STORAGE_CLIENT_OPERATION_CANCEL_REQUEST,
+};
+
+uint32_t operation_kind_for_request(OperationRequestKind kind) {
+  if (kind == OperationRequestKind::mount)
+    return PLAINROOT_STORAGE_OPERATION_MOUNT;
+  if (kind == OperationRequestKind::unmount)
+    return PLAINROOT_STORAGE_OPERATION_UNMOUNT;
+  return PLAINROOT_STORAGE_OPERATION_UNKNOWN;
+}
+
+struct OperationCommand {
+  uint64_t request_id = 0;
+  OperationRequestKind kind = OperationRequestKind::mount;
+  std::string object_id;
+  bool read_only = false;
+};
+
+struct OwnedOperationEvent {
+  uint32_t type = PLAINROOT_STORAGE_CLIENT_OPERATION_REQUEST_COMPLETED;
+  OperationRequestKind request_kind = OperationRequestKind::mount;
+  uint32_t operation_kind = PLAINROOT_STORAGE_OPERATION_UNKNOWN;
+  uint32_t operation_state = PLAINROOT_STORAGE_OPERATION_ACCEPTED;
+  uint32_t operation_error = PLAINROOT_STORAGE_OPERATION_ERROR_NONE;
+  plainroot_storage_result_v1 result = PLAINROOT_STORAGE_OK;
+  int32_t native_code = 0;
+  uint64_t request_id = 0;
+  uint64_t object_revision = 0;
+  std::string operation_id;
+  std::string object_id;
+};
+
+struct PendingOperationRequest {
+  ::plainroot_storage_client *client = nullptr;
+  OperationCommand command;
+  sd_bus_slot *slot = nullptr;
+};
+
+} // namespace
+
 struct plainroot_storage_client {
   std::thread::id owner_thread = std::this_thread::get_id();
   uint32_t bus_kind = PLAINROOT_STORAGE_CLIENT_SYSTEM_BUS;
@@ -336,6 +414,13 @@ struct plainroot_storage_client {
   plainroot_storage_result_v1 pending_error = PLAINROOT_STORAGE_OK;
   int pending_native_error = 0;
   plainroot_storage_client_snapshot *latest_snapshot = nullptr;
+  plainroot_storage_client_operation_callback_v1 operation_callback = nullptr;
+  void *operation_callback_user_data = nullptr;
+  uint64_t next_operation_request_id = 1;
+  std::deque<OperationCommand> queued_operation_commands;
+  std::deque<OwnedOperationEvent> pending_operation_completions;
+  std::unordered_map<std::string, OwnedOperationEvent>
+      pending_operation_statuses;
 
   /* The following state is owned by the worker thread. */
   sd_bus *bus = nullptr;
@@ -345,6 +430,11 @@ struct plainroot_storage_client {
   uint64_t latest_snapshot_generation = 0;
   uint32_t worker_pending_flags = 0;
   bool snapshot_in_flight = false;
+  std::unordered_map<uint64_t, std::unique_ptr<PendingOperationRequest>>
+      in_flight_operation_requests;
+  std::unordered_set<std::string> known_operation_ids;
+  std::unordered_map<std::string, OwnedOperationEvent>
+      operation_statuses_before_start_reply;
 };
 
 namespace {
@@ -522,9 +612,344 @@ int on_name_owner_changed(sd_bus_message *message, void *userdata,
     return 0;
   ++client.service_generation;
   client.latest_announced_revision = 0;
+  client.known_operation_ids.clear();
+  client.operation_statuses_before_start_reply.clear();
+  {
+    std::lock_guard lock(client.mutex);
+    client.pending_operation_statuses.clear();
+  }
   client.worker_pending_flags |= PLAINROOT_STORAGE_CHANGE_RESCAN;
   if (!client.snapshot_in_flight)
     (void)request_snapshot_async(&client);
+  return 1;
+}
+
+void queue_operation_completion(plainroot_storage_client *client,
+                                OwnedOperationEvent event) {
+  try {
+    {
+      std::lock_guard lock(client->mutex);
+      if (client->stopping.load(std::memory_order_relaxed))
+        return;
+      client->pending_operation_completions.push_back(std::move(event));
+    }
+    signal_eventfd(client->notification_fd);
+  } catch (const std::bad_alloc &) {
+    report_error(client, PLAINROOT_STORAGE_OUT_OF_MEMORY, ENOMEM);
+  }
+}
+
+void queue_operation_status(plainroot_storage_client *client,
+                            OwnedOperationEvent event) {
+  try {
+    {
+      std::lock_guard lock(client->mutex);
+      if (client->stopping.load(std::memory_order_relaxed))
+        return;
+      constexpr size_t kMaximumQueuedOperationStatuses = 256;
+      if (!client->pending_operation_statuses.contains(event.operation_id) &&
+          client->pending_operation_statuses.size() >=
+              kMaximumQueuedOperationStatuses) {
+        client->pending_error = PLAINROOT_STORAGE_IO_ERROR;
+        client->pending_native_error = ENOBUFS;
+      } else {
+        std::string operation_id = event.operation_id;
+        client->pending_operation_statuses.insert_or_assign(
+            std::move(operation_id), std::move(event));
+      }
+    }
+    signal_eventfd(client->notification_fd);
+  } catch (const std::bad_alloc &) {
+    report_error(client, PLAINROOT_STORAGE_OUT_OF_MEMORY, ENOMEM);
+  }
+}
+
+int on_operation_changed(sd_bus_message *message, void *userdata,
+                         sd_bus_error *) {
+  auto &client = *static_cast<plainroot_storage_client *>(userdata);
+  OwnedOperationEvent event{};
+  event.type = PLAINROOT_STORAGE_CLIENT_OPERATION_STATUS_CHANGED;
+  event.result = PLAINROOT_STORAGE_OK;
+  int result = read_bytes(message, event.operation_id);
+  if (result >= 0)
+    result = read_bytes(message, event.object_id);
+  if (result >= 0)
+    result = read_u32(message, event.operation_kind);
+  if (result >= 0)
+    result = read_u32(message, event.operation_state);
+  if (result >= 0)
+    result = read_u32(message, event.operation_error);
+  if (result >= 0)
+    result = read_u64(message, event.object_revision);
+  if (result < 0 || event.operation_id.empty() ||
+      event.operation_kind > PLAINROOT_STORAGE_OPERATION_UNMOUNT ||
+      event.operation_state > PLAINROOT_STORAGE_OPERATION_INDETERMINATE ||
+      event.operation_error >
+          PLAINROOT_STORAGE_OPERATION_ERROR_MOUNTPOINT_UNAVAILABLE)
+    return 0;
+
+  if (client.known_operation_ids.contains(event.operation_id)) {
+    const std::string operation_id = event.operation_id;
+    const bool terminal =
+        event.operation_state >= PLAINROOT_STORAGE_OPERATION_SUCCEEDED;
+    queue_operation_status(&client, std::move(event));
+    if (terminal)
+      client.known_operation_ids.erase(operation_id);
+    return 1;
+  }
+
+  try {
+    if (client.operation_statuses_before_start_reply.size() < 128 ||
+        client.operation_statuses_before_start_reply.contains(
+            event.operation_id)) {
+      std::string operation_id = event.operation_id;
+      client.operation_statuses_before_start_reply.insert_or_assign(
+          std::move(operation_id), std::move(event));
+    } else {
+      report_error(&client, PLAINROOT_STORAGE_IO_ERROR, ENOBUFS);
+    }
+  } catch (const std::bad_alloc &) {
+    report_error(&client, PLAINROOT_STORAGE_OUT_OF_MEMORY, ENOMEM);
+  }
+  return 1;
+}
+
+const char *operation_method(OperationRequestKind kind);
+int on_operation_reply(sd_bus_message *reply, void *userdata,
+                       sd_bus_error *return_error);
+
+void send_operation_command(plainroot_storage_client *client,
+                           OperationCommand command) {
+  const uint64_t request_id = command.request_id;
+  const OperationRequestKind request_kind = command.kind;
+  sd_bus_message *message = nullptr;
+  std::unique_ptr<PendingOperationRequest> pending_request;
+  try {
+    pending_request = std::make_unique<PendingOperationRequest>();
+    pending_request->client = client;
+    pending_request->command = std::move(command);
+    const char *method = operation_method(pending_request->command.kind);
+    int result = method == nullptr
+                     ? -EINVAL
+                     : sd_bus_message_new_method_call(
+                           client->bus, &message, kBusName, kObjectPath,
+                           kInterface, method);
+    if (result >= 0) {
+      result = sd_bus_message_append_array(
+          message, SD_BUS_TYPE_BYTE,
+          pending_request->command.object_id.data(),
+          pending_request->command.object_id.size());
+    }
+    if (result >= 0 &&
+        pending_request->command.kind == OperationRequestKind::mount)
+      result = sd_bus_message_append(
+          message, "b", pending_request->command.read_only ? 1 : 0);
+    if (result < 0) {
+      OwnedOperationEvent event{};
+      event.request_id = pending_request->command.request_id;
+      event.request_kind = pending_request->command.kind;
+      event.operation_kind =
+          operation_kind_for_request(pending_request->command.kind);
+      event.result = result == -ENOMEM ? PLAINROOT_STORAGE_OUT_OF_MEMORY
+                                       : PLAINROOT_STORAGE_IO_ERROR;
+      event.native_code = -result;
+      queue_operation_completion(client, std::move(event));
+      sd_bus_message_unref(message);
+      return;
+    }
+
+    auto *userdata = pending_request.get();
+    client->in_flight_operation_requests.emplace(request_id,
+                                                  std::move(pending_request));
+    auto &stored = *client->in_flight_operation_requests.at(request_id);
+    result = sd_bus_call_async(client->bus, &stored.slot, message,
+                               on_operation_reply, userdata, 0);
+    sd_bus_message_unref(message);
+    if (result < 0) {
+      OwnedOperationEvent event{};
+      event.request_id = request_id;
+      event.request_kind = stored.command.kind;
+      event.operation_kind = operation_kind_for_request(stored.command.kind);
+      event.result = result == -ENOMEM ? PLAINROOT_STORAGE_OUT_OF_MEMORY
+                                       : PLAINROOT_STORAGE_IO_ERROR;
+      event.native_code = -result;
+      sd_bus_slot_unref(stored.slot);
+      stored.slot = nullptr;
+      client->in_flight_operation_requests.erase(request_id);
+      queue_operation_completion(client, std::move(event));
+    }
+  } catch (const std::bad_alloc &) {
+    sd_bus_message_unref(message);
+    OwnedOperationEvent event{};
+    event.request_id = request_id;
+    event.request_kind = request_kind;
+    event.operation_kind = operation_kind_for_request(request_kind);
+    event.result = PLAINROOT_STORAGE_OUT_OF_MEMORY;
+    event.native_code = ENOMEM;
+    queue_operation_completion(client, std::move(event));
+  }
+}
+
+void process_operation_commands(plainroot_storage_client *client) {
+  std::deque<OperationCommand> commands;
+  {
+    std::lock_guard lock(client->mutex);
+    commands.swap(client->queued_operation_commands);
+  }
+  for (auto &command : commands)
+    send_operation_command(client, std::move(command));
+}
+
+void fail_worker_operation_requests(plainroot_storage_client *client,
+                                    plainroot_storage_result_v1 result,
+                                    int native_code) {
+  if (client->stopping.load(std::memory_order_relaxed))
+    return;
+  std::deque<OperationCommand> queued;
+  {
+    std::lock_guard lock(client->mutex);
+    queued.swap(client->queued_operation_commands);
+  }
+  for (const auto &command : queued) {
+    OwnedOperationEvent event{};
+    event.request_id = command.request_id;
+    event.request_kind = command.kind;
+    event.operation_kind = operation_kind_for_request(command.kind);
+    event.result = result;
+    event.native_code = native_code;
+    queue_operation_completion(client, std::move(event));
+  }
+  for (const auto &[request_id, pending] :
+       client->in_flight_operation_requests) {
+    OwnedOperationEvent event{};
+    event.request_id = request_id;
+    event.request_kind = pending->command.kind;
+    event.operation_kind =
+        operation_kind_for_request(pending->command.kind);
+    event.result = result;
+    event.native_code = native_code;
+    queue_operation_completion(client, std::move(event));
+    sd_bus_slot_unref(pending->slot);
+  }
+  client->in_flight_operation_requests.clear();
+}
+
+const char *operation_method(OperationRequestKind kind) {
+  switch (kind) {
+  case OperationRequestKind::mount:
+    return "MountVolume";
+  case OperationRequestKind::unmount:
+    return "UnmountMount";
+  case OperationRequestKind::get:
+    return "GetOperation";
+  case OperationRequestKind::cancel:
+    return "CancelOperation";
+  }
+  return nullptr;
+}
+
+int on_operation_reply(sd_bus_message *reply, void *userdata,
+                       sd_bus_error *return_error) {
+  auto *pending_request = static_cast<PendingOperationRequest *>(userdata);
+  auto &client = *pending_request->client;
+  const uint64_t request_id = pending_request->command.request_id;
+  const auto pending = client.in_flight_operation_requests.find(request_id);
+  if (pending == client.in_flight_operation_requests.end())
+    return 1;
+
+  OwnedOperationEvent event{};
+  event.type = PLAINROOT_STORAGE_CLIENT_OPERATION_REQUEST_COMPLETED;
+  event.request_kind = pending_request->command.kind;
+  event.operation_kind =
+      operation_kind_for_request(pending_request->command.kind);
+  event.request_id = request_id;
+  int parse_result = 0;
+  try {
+    if (event.request_kind == OperationRequestKind::mount ||
+        event.request_kind == OperationRequestKind::unmount) {
+      event.object_id = pending_request->command.object_id;
+      event.operation_kind =
+          event.request_kind == OperationRequestKind::mount
+              ? PLAINROOT_STORAGE_OPERATION_MOUNT
+              : PLAINROOT_STORAGE_OPERATION_UNMOUNT;
+    } else {
+      event.operation_id = pending_request->command.object_id;
+    }
+
+    const sd_bus_error *message_error =
+        reply != nullptr ? sd_bus_message_get_error(reply) : nullptr;
+    if ((return_error != nullptr && sd_bus_error_is_set(return_error)) ||
+        (message_error != nullptr && sd_bus_error_is_set(message_error))) {
+      const sd_bus_error *error =
+          return_error != nullptr && sd_bus_error_is_set(return_error)
+              ? return_error
+              : message_error;
+      event.result = map_operation_bus_error(error, &event.native_code);
+    } else if (reply == nullptr) {
+      event.result = PLAINROOT_STORAGE_IO_ERROR;
+      event.native_code = EIO;
+    } else if (event.request_kind == OperationRequestKind::mount ||
+               event.request_kind == OperationRequestKind::unmount) {
+      parse_result = read_bytes(reply, event.operation_id);
+      if (parse_result >= 0 && event.operation_id.empty())
+        parse_result = -EBADMSG;
+      if (parse_result < 0) {
+        event.result = parse_result == -ENOMEM
+                           ? PLAINROOT_STORAGE_OUT_OF_MEMORY
+                           : PLAINROOT_STORAGE_IO_ERROR;
+        event.native_code = -parse_result;
+      }
+    } else if (event.request_kind == OperationRequestKind::get) {
+      parse_result = sd_bus_message_read(
+          reply, "uuut", &event.operation_kind, &event.operation_state,
+          &event.operation_error, &event.object_revision);
+      if (parse_result <= 0 ||
+          event.operation_kind > PLAINROOT_STORAGE_OPERATION_UNMOUNT ||
+          event.operation_state >
+              PLAINROOT_STORAGE_OPERATION_INDETERMINATE ||
+          event.operation_error >
+              PLAINROOT_STORAGE_OPERATION_ERROR_MOUNTPOINT_UNAVAILABLE) {
+        event.result = PLAINROOT_STORAGE_IO_ERROR;
+        event.native_code = parse_result < 0 ? -parse_result : EBADMSG;
+      }
+    }
+  } catch (const std::bad_alloc &) {
+    event.result = PLAINROOT_STORAGE_OUT_OF_MEMORY;
+    event.native_code = ENOMEM;
+  }
+
+  if ((event.request_kind == OperationRequestKind::mount ||
+       event.request_kind == OperationRequestKind::unmount) &&
+      event.result == PLAINROOT_STORAGE_OK && !event.operation_id.empty()) {
+    try {
+      const std::string operation_id = event.operation_id;
+      client.known_operation_ids.insert(operation_id);
+      queue_operation_completion(&client, std::move(event));
+      auto status =
+          client.operation_statuses_before_start_reply.find(operation_id);
+      if (status != client.operation_statuses_before_start_reply.end()) {
+        const bool terminal =
+            status->second.operation_state >=
+            PLAINROOT_STORAGE_OPERATION_SUCCEEDED;
+        queue_operation_status(&client, std::move(status->second));
+        client.operation_statuses_before_start_reply.erase(status);
+        if (terminal)
+          client.known_operation_ids.erase(operation_id);
+      }
+    } catch (const std::bad_alloc &) {
+      OwnedOperationEvent failed{};
+      failed.request_kind = pending_request->command.kind;
+      failed.request_id = request_id;
+      failed.result = PLAINROOT_STORAGE_OUT_OF_MEMORY;
+      failed.native_code = ENOMEM;
+      queue_operation_completion(&client, std::move(failed));
+    }
+  } else {
+    queue_operation_completion(&client, std::move(event));
+  }
+
+  sd_bus_slot_unref(pending_request->slot);
+  client.in_flight_operation_requests.erase(pending);
   return 1;
 }
 
@@ -547,8 +972,21 @@ int poll_timeout_ms(sd_bus *bus) {
 }
 
 void set_worker_stopped(plainroot_storage_client *client) {
-  std::lock_guard lock(client->mutex);
-  client->worker_running = false;
+  std::deque<OperationCommand> queued;
+  {
+    std::lock_guard lock(client->mutex);
+    client->worker_running = false;
+    queued.swap(client->queued_operation_commands);
+  }
+  for (const auto &command : queued) {
+    OwnedOperationEvent event{};
+    event.request_id = command.request_id;
+    event.request_kind = command.kind;
+    event.operation_kind = operation_kind_for_request(command.kind);
+    event.result = PLAINROOT_STORAGE_IO_ERROR;
+    event.native_code = EPIPE;
+    queue_operation_completion(client, std::move(event));
+  }
 }
 
 void worker_main(plainroot_storage_client *client) {
@@ -561,12 +999,18 @@ void worker_main(plainroot_storage_client *client) {
                  result == -ENOMEM ? PLAINROOT_STORAGE_OUT_OF_MEMORY
                                    : PLAINROOT_STORAGE_IO_ERROR,
                  -result);
+    fail_worker_operation_requests(
+        client,
+        result == -ENOMEM ? PLAINROOT_STORAGE_OUT_OF_MEMORY
+                          : PLAINROOT_STORAGE_IO_ERROR,
+        -result);
     set_worker_stopped(client);
     return;
   }
 
   sd_bus_slot *snapshot_slot = nullptr;
   sd_bus_slot *owner_slot = nullptr;
+  sd_bus_slot *operation_slot = nullptr;
   result = sd_bus_add_match(
       client->bus, &snapshot_slot,
       "type='signal',sender='org.plainroot.Storaged',"
@@ -580,6 +1024,13 @@ void worker_main(plainroot_storage_client *client) {
         "path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',"
         "member='NameOwnerChanged',arg0='org.plainroot.Storaged'",
         on_name_owner_changed, client);
+  if (result >= 0)
+    result = sd_bus_add_match(
+        client->bus, &operation_slot,
+        "type='signal',sender='org.plainroot.Storaged',"
+        "path='/org/plainroot/Storaged',interface='org.plainroot.Storaged1',"
+        "member='OperationChanged'",
+        on_operation_changed, client);
   if (result < 0) {
     report_error(client,
                  result == -ENOMEM ? PLAINROOT_STORAGE_OUT_OF_MEMORY
@@ -587,8 +1038,14 @@ void worker_main(plainroot_storage_client *client) {
                  -result);
     sd_bus_slot_unref(snapshot_slot);
     sd_bus_slot_unref(owner_slot);
+    sd_bus_slot_unref(operation_slot);
     sd_bus_flush_close_unref(client->bus);
     client->bus = nullptr;
+    fail_worker_operation_requests(
+        client,
+        result == -ENOMEM ? PLAINROOT_STORAGE_OUT_OF_MEMORY
+                          : PLAINROOT_STORAGE_IO_ERROR,
+        -result);
     set_worker_stopped(client);
     return;
   }
@@ -605,6 +1062,7 @@ void worker_main(plainroot_storage_client *client) {
     client->worker_pending_flags |= take_requested_flags(client);
     if (client->worker_pending_flags != 0 && !client->snapshot_in_flight)
       (void)request_snapshot_async(client);
+    process_operation_commands(client);
 
     const int bus_fd = sd_bus_get_fd(client->bus);
     const int bus_events = sd_bus_get_events(client->bus);
@@ -641,8 +1099,11 @@ void worker_main(plainroot_storage_client *client) {
       drain_eventfd(client->worker_wakeup_fd);
   }
 
+  fail_worker_operation_requests(client, PLAINROOT_STORAGE_IO_ERROR, EIO);
+  client->in_flight_operation_requests.clear();
   sd_bus_slot_unref(snapshot_slot);
   sd_bus_slot_unref(owner_slot);
+  sd_bus_slot_unref(operation_slot);
   sd_bus_flush_close_unref(client->bus);
   client->bus = nullptr;
   set_worker_stopped(client);
@@ -654,6 +1115,65 @@ bool valid_client(const plainroot_storage_client *client) {
 
 bool valid_snapshot_output(const void *output, uint32_t size, size_t expected) {
   return prepare_output(output, size, expected);
+}
+
+plainroot_storage_result_v1 enqueue_operation_command(
+    plainroot_storage_client *client, OperationRequestKind kind,
+    plainroot_storage_bytes_v1 object_id, int read_only,
+    uint64_t *request_id, plainroot_storage_error_v1 *error) {
+  if (request_id != nullptr)
+    *request_id = 0;
+  if (!valid_client(client) || request_id == nullptr || object_id.data == nullptr ||
+      object_id.size == 0 || object_id.size > 64 ||
+      std::memchr(object_id.data, '\0', object_id.size) != nullptr) {
+    set_error(error, EINVAL);
+    return PLAINROOT_STORAGE_INVALID_ARGUMENT;
+  }
+  if (kind == OperationRequestKind::mount && read_only != 0 && read_only != 1) {
+    set_error(error, EINVAL);
+    return PLAINROOT_STORAGE_INVALID_ARGUMENT;
+  }
+
+  OperationCommand command{};
+  command.kind = kind;
+  command.read_only = read_only != 0;
+  try {
+    command.object_id.assign(object_id.data, object_id.size);
+  } catch (const std::bad_alloc &) {
+    set_error(error, ENOMEM);
+    return PLAINROOT_STORAGE_OUT_OF_MEMORY;
+  }
+  {
+    std::lock_guard lock(client->mutex);
+    if (client->stopping.load(std::memory_order_relaxed) ||
+        !client->worker_running) {
+      set_error(error, ESHUTDOWN);
+      return PLAINROOT_STORAGE_SHUTTING_DOWN;
+    }
+    constexpr size_t kMaximumQueuedOperationCommands = 128;
+    if (client->queued_operation_commands.size() >=
+        kMaximumQueuedOperationCommands) {
+      set_error(error, EBUSY);
+      return PLAINROOT_STORAGE_BUSY;
+    }
+    if (client->next_operation_request_id == 0 ||
+        client->next_operation_request_id == UINT64_MAX) {
+      set_error(error, EOVERFLOW);
+      return PLAINROOT_STORAGE_IO_ERROR;
+    }
+    command.request_id = client->next_operation_request_id;
+    try {
+      client->queued_operation_commands.push_back(std::move(command));
+    } catch (const std::bad_alloc &) {
+      set_error(error, ENOMEM);
+      return PLAINROOT_STORAGE_OUT_OF_MEMORY;
+    }
+    ++client->next_operation_request_id;
+    *request_id = client->queued_operation_commands.back().request_id;
+  }
+  signal_eventfd(client->worker_wakeup_fd);
+  set_error(error, 0);
+  return PLAINROOT_STORAGE_OK;
 }
 
 } // namespace
@@ -770,6 +1290,10 @@ plainroot_storage_result_v1 plainroot_storage_client_dispatch_v1(
   drain_eventfd(client->notification_fd);
   plainroot_storage_client_snapshot *snapshot = nullptr;
   uint32_t change_flags = 0;
+  plainroot_storage_client_operation_callback_v1 operation_callback = nullptr;
+  void *operation_user_data = nullptr;
+  std::deque<OwnedOperationEvent> operation_completions;
+  std::unordered_map<std::string, OwnedOperationEvent> operation_statuses;
   plainroot_storage_result_v1 result = PLAINROOT_STORAGE_OK;
   int native_code = 0;
   bool deferred_error = false;
@@ -793,21 +1317,119 @@ plainroot_storage_result_v1 plainroot_storage_client_dispatch_v1(
       client->pending_error = PLAINROOT_STORAGE_OK;
       client->pending_native_error = 0;
     }
+    operation_callback = client->operation_callback;
+    operation_user_data = client->operation_callback_user_data;
+    if (operation_callback != nullptr) {
+      operation_completions.swap(client->pending_operation_completions);
+      operation_statuses.swap(client->pending_operation_statuses);
+    } else if (!client->pending_operation_completions.empty() ||
+               !client->pending_operation_statuses.empty()) {
+      deferred_error = true;
+    }
   }
   if (deferred_error)
     signal_eventfd(client->notification_fd);
+  size_t callbacks_dispatched = 0;
+  if (snapshot != nullptr && callback != nullptr) {
+    callback(snapshot, change_flags, user_data);
+    ++callbacks_dispatched;
+  }
+  plainroot_storage_client_snapshot_release_v1(snapshot);
+
+  const auto dispatch_operation_event = [&](const OwnedOperationEvent &owned) {
+    plainroot_storage_client_operation_event_v1 event{};
+    event.struct_size = sizeof(event);
+    event.type = owned.type;
+    event.request_kind = static_cast<uint32_t>(owned.request_kind);
+    event.operation_kind = owned.operation_kind;
+    event.operation_state = owned.operation_state;
+    event.operation_error = owned.operation_error;
+    event.result = owned.result;
+    event.native_code = owned.native_code;
+    event.request_id = owned.request_id;
+    event.object_revision = owned.object_revision;
+    event.operation_id = bytes(owned.operation_id);
+    event.object_id = bytes(owned.object_id);
+    operation_callback(&event, operation_user_data);
+    ++callbacks_dispatched;
+  };
+  if (operation_callback != nullptr) {
+    for (const auto &event : operation_completions)
+      dispatch_operation_event(event);
+    for (const auto &[id, event] : operation_statuses) {
+      (void)id;
+      dispatch_operation_event(event);
+    }
+  }
+  if (dispatched != nullptr)
+    *dispatched = callbacks_dispatched;
   if (result != PLAINROOT_STORAGE_OK) {
     set_error(error, native_code);
     return result;
   }
-  if (snapshot == nullptr)
-    return PLAINROOT_STORAGE_OK;
-  if (dispatched != nullptr)
-    *dispatched = 1;
-  if (callback != nullptr)
-    callback(snapshot, change_flags, user_data);
-  plainroot_storage_client_snapshot_release_v1(snapshot);
   return PLAINROOT_STORAGE_OK;
+}
+
+plainroot_storage_result_v1
+plainroot_storage_client_set_operation_callback_v1(
+    plainroot_storage_client *client,
+    plainroot_storage_client_operation_callback_v1 callback,
+    void *user_data, plainroot_storage_error_v1 *error) {
+  if (!valid_client(client)) {
+    set_error(error, EINVAL);
+    return PLAINROOT_STORAGE_INVALID_ARGUMENT;
+  }
+  if (std::this_thread::get_id() != client->owner_thread) {
+    set_error(error, EPERM);
+    return PLAINROOT_STORAGE_WRONG_THREAD;
+  }
+  bool pending = false;
+  {
+    std::lock_guard lock(client->mutex);
+    if (client->stopping.load(std::memory_order_relaxed)) {
+      set_error(error, ESHUTDOWN);
+      return PLAINROOT_STORAGE_SHUTTING_DOWN;
+    }
+    client->operation_callback = callback;
+    client->operation_callback_user_data = user_data;
+    pending = !client->pending_operation_completions.empty() ||
+              !client->pending_operation_statuses.empty();
+  }
+  if (callback != nullptr && pending)
+    signal_eventfd(client->notification_fd);
+  set_error(error, 0);
+  return PLAINROOT_STORAGE_OK;
+}
+
+plainroot_storage_result_v1 plainroot_storage_client_mount_volume_v1(
+    plainroot_storage_client *client, plainroot_storage_bytes_v1 volume_id,
+    int read_only, uint64_t *request_id,
+    plainroot_storage_error_v1 *error) {
+  return enqueue_operation_command(client, OperationRequestKind::mount,
+                                   volume_id, read_only, request_id, error);
+}
+
+plainroot_storage_result_v1 plainroot_storage_client_unmount_mount_v1(
+    plainroot_storage_client *client, plainroot_storage_bytes_v1 mount_id,
+    uint64_t *request_id, plainroot_storage_error_v1 *error) {
+  return enqueue_operation_command(client, OperationRequestKind::unmount,
+                                   mount_id, 0, request_id, error);
+}
+
+plainroot_storage_result_v1 plainroot_storage_client_get_operation_v1(
+    plainroot_storage_client *client,
+    plainroot_storage_bytes_v1 operation_id, uint64_t *request_id,
+    plainroot_storage_error_v1 *error) {
+  return enqueue_operation_command(client, OperationRequestKind::get,
+                                   operation_id, 0, request_id, error);
+}
+
+plainroot_storage_result_v1 plainroot_storage_client_cancel_operation_v1(
+    plainroot_storage_client *client,
+    plainroot_storage_bytes_v1 operation_id, uint64_t *request_id,
+    plainroot_storage_error_v1 *error) {
+  return enqueue_operation_command(client, OperationRequestKind::cancel,
+                                   operation_id, 0, request_id, error);
 }
 
 plainroot_storage_result_v1 plainroot_storage_client_get_snapshot_v1(
