@@ -9,6 +9,7 @@
 #include <sys/eventfd.h>
 #include <fcntl.h>
 #include <sys/poll.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
@@ -51,6 +52,7 @@ struct BlockRecord {
   uint64_t size_bytes = 0;
   uint32_t major_number = 0;
   uint32_t minor_number = 0;
+  uint64_t initialized_usec = 0;
   uint32_t flags = 0;
 };
 
@@ -93,6 +95,16 @@ struct DeviceOwner {
     return *this;
   }
   udev_device *value;
+};
+
+struct UdevOwner {
+  explicit UdevOwner(udev *value = nullptr) : value(value) {}
+  ~UdevOwner() {
+    if (value != nullptr) udev_unref(value);
+  }
+  UdevOwner(const UdevOwner &) = delete;
+  UdevOwner &operator=(const UdevOwner &) = delete;
+  udev *value;
 };
 
 struct TableOwner {
@@ -400,6 +412,8 @@ std::unique_ptr<plainroot_storage_snapshot> build_snapshot(
             device.value)));
         block.minor_number = static_cast<uint32_t>(minor(udev_device_get_devnum(
             device.value)));
+        block.initialized_usec =
+            udev_device_get_usec_since_initialized(device.value);
         if (value_or_empty(devtype) == "partition")
           block.flags |= PLAINROOT_STORAGE_BLOCK_PARTITION;
         if (value_or_empty(udev_device_get_sysattr_value(device.value, "ro")) ==
@@ -438,8 +452,9 @@ std::unique_ptr<plainroot_storage_snapshot> build_snapshot(
         snapshot->block_devices.push_back(std::move(block));
         if (recognized) {
           VolumeRecord volume;
-          std::string volume_identity = identity;
-          append_part(volume_identity, fs_type);
+          const std::string volume_identity =
+              plainroot::storage::detail::filesystem_volume_identity(
+                  identity, fs_type, fs_uuid);
           volume.id = id_for(catalog, 'V', volume_identity);
           volume.block_device_id = snapshot->block_devices.back().id;
           volume.filesystem_type = std::move(fs_type);
@@ -669,6 +684,33 @@ void cleanup_catalog(plainroot_storage_catalog *catalog) {
 template <typename Struct>
 bool prepare_output(Struct *output) {
   return output != nullptr && output->struct_size >= sizeof(Struct);
+}
+
+const VolumeRecord *find_unique_volume(
+    const plainroot_storage_snapshot *snapshot, std::string_view id) {
+  const VolumeRecord *found = nullptr;
+  for (const auto &volume : snapshot->volumes) {
+    if (volume.id != id) continue;
+    if (found != nullptr) return nullptr;
+    found = &volume;
+  }
+  return found;
+}
+
+const BlockRecord *find_unique_block(
+    const plainroot_storage_snapshot *snapshot, std::string_view id) {
+  const BlockRecord *found = nullptr;
+  for (const auto &block : snapshot->block_devices) {
+    if (block.id != id) continue;
+    if (found != nullptr) return nullptr;
+    found = &block;
+  }
+  return found;
+}
+
+bool is_missing_device_error(int error) {
+  return error == ENOENT || error == ENODEV || error == ENXIO ||
+         error == ENOTDIR;
 }
 
 }  // namespace
@@ -959,6 +1001,120 @@ plainroot_storage_result_v1 plainroot_storage_snapshot_get_volume_v1(
   output->filesystem_uuid = bytes(volume.filesystem_uuid);
   output->label = bytes(volume.label);
   return PLAINROOT_STORAGE_OK;
+}
+
+plainroot_storage_result_v1
+plainroot_storage_snapshot_revalidate_volume_v1(
+    const plainroot_storage_snapshot *snapshot,
+    plainroot_storage_bytes_v1 volume_id,
+    plainroot_storage_error_v1 *error) {
+  set_error(error, 0);
+  if (snapshot == nullptr || volume_id.data == nullptr || volume_id.size == 0) {
+    set_error(error, EINVAL);
+    return PLAINROOT_STORAGE_INVALID_ARGUMENT;
+  }
+  if ((snapshot->info.flags & PLAINROOT_STORAGE_SNAPSHOT_PARTIAL) != 0)
+    return PLAINROOT_STORAGE_INCOMPLETE;
+
+  try {
+    const std::string_view requested_id(volume_id.data, volume_id.size);
+    const VolumeRecord *volume = find_unique_volume(snapshot, requested_id);
+    if (volume == nullptr) return PLAINROOT_STORAGE_STALE;
+    const BlockRecord *block =
+        find_unique_block(snapshot, volume->block_device_id);
+    if (block == nullptr || block->initialized_usec == 0 ||
+        (block->flags & PLAINROOT_STORAGE_BLOCK_FILESYSTEM_RECOGNIZED) == 0 ||
+        (block->flags &
+         PLAINROOT_STORAGE_BLOCK_FILESYSTEM_METADATA_UNAVAILABLE) != 0 ||
+        block->device_node.compare(0, 5, "/dev/") != 0)
+      return PLAINROOT_STORAGE_STALE;
+
+    const dev_t expected_devnum =
+        makedev(block->major_number, block->minor_number);
+    if (static_cast<uint32_t>(major(expected_devnum)) != block->major_number ||
+        static_cast<uint32_t>(minor(expected_devnum)) != block->minor_number)
+      return PLAINROOT_STORAGE_STALE;
+
+    UdevOwner context(udev_new());
+    if (context.value == nullptr) {
+      set_error(error, errno == 0 ? ENOMEM : errno);
+      return PLAINROOT_STORAGE_IO_ERROR;
+    }
+    DeviceOwner current(
+        udev_device_new_from_devnum(context.value, 'b', expected_devnum));
+    if (current.value == nullptr) return PLAINROOT_STORAGE_STALE;
+
+    const dev_t current_devnum = udev_device_get_devnum(current.value);
+    if (current_devnum != expected_devnum)
+      return PLAINROOT_STORAGE_STALE;
+
+    const char *read_only =
+        udev_device_get_sysattr_value(current.value, "ro");
+    if (read_only == nullptr ||
+        (std::strcmp(read_only, "0") != 0 && std::strcmp(read_only, "1") != 0)) {
+      set_error(error, EIO);
+      return PLAINROOT_STORAGE_IO_ERROR;
+    }
+    const bool expected_read_only =
+        (block->flags & PLAINROOT_STORAGE_BLOCK_READ_ONLY) != 0;
+    if ((std::strcmp(read_only, "1") == 0) != expected_read_only)
+      return PLAINROOT_STORAGE_STALE;
+
+    struct stat node_status {};
+    if (stat(block->device_node.c_str(), &node_status) < 0) {
+      const int native = errno;
+      if (is_missing_device_error(native)) {
+        set_error(error, native);
+        return PLAINROOT_STORAGE_STALE;
+      }
+      set_error(error, native);
+      return PLAINROOT_STORAGE_IO_ERROR;
+    }
+    if (!S_ISBLK(node_status.st_mode) ||
+        major(node_status.st_rdev) != block->major_number ||
+        minor(node_status.st_rdev) != block->minor_number)
+      return PLAINROOT_STORAGE_STALE;
+
+    const std::string current_node =
+        value_or_empty(udev_device_get_devnode(current.value));
+    const std::string current_syspath =
+        value_or_empty(udev_device_get_syspath(current.value));
+    const std::string current_filesystem_type = value_or_empty(
+        udev_device_get_property_value(current.value, "ID_FS_TYPE"));
+    const std::string current_filesystem_uuid = value_or_empty(
+        udev_device_get_property_value(current.value, "ID_FS_UUID"));
+    const auto expected_metadata =
+        plainroot::storage::detail::VolumeMetadataIdentity{
+            block->major_number,
+            block->minor_number,
+            block->initialized_usec,
+            block->device_node,
+            block->sysfs_path,
+            volume->filesystem_type,
+            volume->filesystem_uuid,
+            expected_read_only};
+    const auto current_metadata =
+        plainroot::storage::detail::VolumeMetadataIdentity{
+            static_cast<uint32_t>(major(current_devnum)),
+            static_cast<uint32_t>(minor(current_devnum)),
+            udev_device_get_usec_since_initialized(current.value),
+            current_node,
+            current_syspath,
+            current_filesystem_type,
+            current_filesystem_uuid,
+            std::strcmp(read_only, "1") == 0};
+    if (!plainroot::storage::detail::same_volume_metadata(expected_metadata,
+                                                         current_metadata))
+      return PLAINROOT_STORAGE_STALE;
+
+    return PLAINROOT_STORAGE_OK;
+  } catch (const std::bad_alloc &) {
+    set_error(error, ENOMEM);
+    return PLAINROOT_STORAGE_OUT_OF_MEMORY;
+  } catch (...) {
+    set_error(error, EIO);
+    return PLAINROOT_STORAGE_IO_ERROR;
+  }
 }
 
 plainroot_storage_result_v1 plainroot_storage_snapshot_get_mount_v1(

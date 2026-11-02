@@ -19,6 +19,10 @@ typedef enum plainroot_storage_result_v1 {
   PLAINROOT_STORAGE_WRONG_THREAD = 5,
   PLAINROOT_STORAGE_NOT_READY = 6,
   PLAINROOT_STORAGE_SHUTTING_DOWN = 7,
+  /* The snapshot is partial and cannot authorize an operation. */
+  PLAINROOT_STORAGE_INCOMPLETE = 8,
+  /* The requested entity no longer matches its current device metadata. */
+  PLAINROOT_STORAGE_STALE = 9,
 } plainroot_storage_result_v1;
 
 typedef struct plainroot_storage_error_v1 {
@@ -216,6 +220,19 @@ PLAINROOT_STORAGE_API plainroot_storage_result_v1
 plainroot_storage_snapshot_get_volume_v1(
     const plainroot_storage_snapshot *snapshot, size_t index,
     plainroot_storage_volume_v1 *output);
+/* Rechecks a volume against current udev metadata and the current /dev block
+ * node. Requires a complete snapshot. Returns STALE if the volume or its
+ * block-device incarnation, device node, read-only state, filesystem type, or
+ * filesystem UUID differs from the snapshot. This performs metadata lookups
+ * only; it does not read raw filesystem contents and is not a substitute for
+ * requesting a fresh catalog snapshot. Callers performing privileged actions
+ * should refresh, obtain the resulting complete snapshot, then revalidate
+ * immediately before the operation. */
+PLAINROOT_STORAGE_API plainroot_storage_result_v1
+plainroot_storage_snapshot_revalidate_volume_v1(
+    const plainroot_storage_snapshot *snapshot,
+    plainroot_storage_bytes_v1 volume_id,
+    plainroot_storage_error_v1 *error);
 PLAINROOT_STORAGE_API plainroot_storage_result_v1
 plainroot_storage_snapshot_get_mount_v1(
     const plainroot_storage_snapshot *snapshot, size_t index,

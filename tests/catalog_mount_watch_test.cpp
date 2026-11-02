@@ -25,6 +25,7 @@ struct Observation {
   size_t mount_count = 0;
   bool callback_seen = false;
   bool callback_failed = false;
+  bool revalidation_contract_valid = false;
   bool target_present = false;
   bool target_is_tmpfs = false;
   bool target_is_block_backed = false;
@@ -91,6 +92,19 @@ void observe_snapshot(const plainroot_storage_snapshot *snapshot,
     return;
   }
   observation.revision = info.revision;
+  plainroot_storage_error_v1 revalidation_error{};
+  revalidation_error.struct_size = sizeof(revalidation_error);
+  constexpr char missing_volume_id[] = "not-a-volume";
+  const auto revalidation_result =
+      plainroot_storage_snapshot_revalidate_volume_v1(
+          snapshot, {missing_volume_id, sizeof(missing_volume_id) - 1},
+          &revalidation_error);
+  const auto expected_revalidation_result =
+      (info.flags & PLAINROOT_STORAGE_SNAPSHOT_PARTIAL) != 0U
+          ? PLAINROOT_STORAGE_INCOMPLETE
+          : PLAINROOT_STORAGE_STALE;
+  observation.revalidation_contract_valid =
+      revalidation_result == expected_revalidation_result;
   observation.mount_count = plainroot_storage_snapshot_mount_count_v1(snapshot);
   for (size_t index = 0; index < observation.mount_count; ++index) {
     plainroot_storage_mount_v1 mount{};
@@ -229,6 +243,12 @@ int main(int argc, char **argv) {
   if (!dispatch_until(owner.catalog, notification_fd, observation, 0U, false,
                       "initial scan"))
     return 1;
+  if (!observation.revalidation_contract_valid) {
+    std::fprintf(stderr,
+                 "FAIL: volume revalidation did not reject an unknown id "
+                 "according to snapshot completeness\n");
+    return 1;
+  }
   const auto initial_revision = observation.revision;
   std::printf("initial revision=%llu mounts=%zu\n",
               static_cast<unsigned long long>(initial_revision),

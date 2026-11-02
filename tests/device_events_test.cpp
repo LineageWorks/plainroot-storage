@@ -1,5 +1,8 @@
 #include "device_events.hpp"
 
+#include <plainroot/storage/storage.h>
+
+#include <cerrno>
 #include <sys/sysmacros.h>
 
 #include <cstdio>
@@ -20,8 +23,11 @@ namespace {
 
 int main() {
   using plainroot::storage::detail::device_identity;
+  using plainroot::storage::detail::filesystem_volume_identity;
   using plainroot::storage::detail::IdRegistry;
   using plainroot::storage::detail::process_device_event;
+  using plainroot::storage::detail::same_volume_metadata;
+  using plainroot::storage::detail::VolumeMetadataIdentity;
 
   const std::string old_identity = device_identity(makedev(8, 7), 1000);
   const std::string other_identity = device_identity(makedev(8, 8), 1000);
@@ -31,10 +37,58 @@ int main() {
   CHECK(other_identity != old_identity);
   CHECK(new_incarnation != old_identity);
 
+  CHECK(filesystem_volume_identity(old_identity, "vfat", "1234") ==
+        filesystem_volume_identity(old_identity, "vfat", "1234"));
+  CHECK(filesystem_volume_identity(old_identity, "vfat", "1234") !=
+        filesystem_volume_identity(old_identity, "vfat", "5678"));
+  CHECK(filesystem_volume_identity(old_identity, "vfat", "1234") !=
+        filesystem_volume_identity(old_identity, "exfat", "1234"));
+
+  const VolumeMetadataIdentity original{
+      8, 7, 1000, "/dev/sdg1", "/sys/devices/block/sdg/sdg1", "vfat",
+      "1234", false};
+  CHECK(same_volume_metadata(original, original));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 7, 2000, "/dev/sdg1",
+                                       "/sys/devices/block/sdg/sdg1", "vfat",
+                                       "1234", false}));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 8, 1000, "/dev/sdg1",
+                                       "/sys/devices/block/sdg/sdg1", "vfat",
+                                       "1234", false}));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 7, 1000, "/dev/sdh1",
+                                       "/sys/devices/block/sdg/sdg1", "vfat",
+                                       "1234", false}));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 7, 1000, "/dev/sdg1",
+                                       "/sys/devices/block/sdh/sdg1", "vfat",
+                                       "1234", false}));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 7, 1000, "/dev/sdg1",
+                                       "/sys/devices/block/sdg/sdg1", "vfat",
+                                       "5678", false}));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 7, 1000, "/dev/sdg1",
+                                       "/sys/devices/block/sdg/sdg1", "exfat",
+                                       "1234", false}));
+  CHECK(!same_volume_metadata(
+      original, VolumeMetadataIdentity{8, 7, 1000, "/dev/sdg1",
+                                       "/sys/devices/block/sdg/sdg1", "vfat",
+                                       "1234", true}));
+
+  plainroot_storage_error_v1 error{};
+  error.struct_size = sizeof(error);
+  CHECK(plainroot_storage_snapshot_revalidate_volume_v1(
+            nullptr, {"volume", 6}, &error) ==
+        PLAINROOT_STORAGE_INVALID_ARGUMENT);
+  CHECK(error.native_code == EINVAL);
+
   IdRegistry registry;
   const std::string drive_key = "D|" + old_identity;
   const std::string block_key = "B|" + old_identity;
-  const std::string volume_key = "V|" + old_identity + "|8:ext4";
+  const std::string volume_key =
+      "V|" + filesystem_volume_identity(old_identity, "ext4", "uuid-1");
   const std::string other_key = "B|" + other_identity;
   const std::string new_incarnation_key = "B|" + new_incarnation;
   const std::string drive_id = registry.get(drive_key, 'D');
@@ -61,7 +115,8 @@ int main() {
   IdRegistry partial_devices;
   const std::string partial_drive_key = "D|" + old_identity;
   const std::string partial_block_key = "B|" + old_identity;
-  const std::string partial_volume_key = "V|" + old_identity + "|8:ext4";
+  const std::string partial_volume_key =
+      "V|" + filesystem_volume_identity(old_identity, "ext4", "uuid-1");
   const std::string partial_drive_id =
       partial_devices.get(partial_drive_key, 'D');
   const std::string partial_block_id =

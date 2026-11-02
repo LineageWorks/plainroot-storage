@@ -73,6 +73,45 @@ inline std::string device_identity(dev_t devnum, uint64_t initialized) {
   return key;
 }
 
+inline void append_identity_part(std::string &key, std::string_view part) {
+  key.push_back('|');
+  key += std::to_string(part.size());
+  key.push_back(':');
+  key.append(part);
+}
+
+inline std::string filesystem_volume_identity(
+    std::string_view block_identity, std::string_view filesystem_type,
+    std::string_view filesystem_uuid) {
+  std::string key(block_identity);
+  append_identity_part(key, filesystem_type);
+  append_identity_part(key, filesystem_uuid);
+  return key;
+}
+
+struct VolumeMetadataIdentity {
+  uint32_t device_major = 0;
+  uint32_t device_minor = 0;
+  uint64_t initialized_usec = 0;
+  std::string_view device_node;
+  std::string_view sysfs_path;
+  std::string_view filesystem_type;
+  std::string_view filesystem_uuid;
+  bool read_only = false;
+};
+
+inline bool same_volume_metadata(const VolumeMetadataIdentity &left,
+                                 const VolumeMetadataIdentity &right) {
+  return left.device_major == right.device_major &&
+         left.device_minor == right.device_minor &&
+         left.initialized_usec == right.initialized_usec &&
+         left.device_node == right.device_node &&
+         left.sysfs_path == right.sysfs_path &&
+         left.filesystem_type == right.filesystem_type &&
+         left.filesystem_uuid == right.filesystem_uuid &&
+         left.read_only == right.read_only;
+}
+
 inline uint32_t process_device_event(std::string_view action,
                                      std::string_view identity,
                                      IdRegistry &registry) {

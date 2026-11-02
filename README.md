@@ -28,11 +28,12 @@ saved connection or an available mount operation.
 
 ## Identity, privacy, and incomplete data
 
-IDs are opaque and catalog-scoped. They remain useful across snapshots for an
-observed object incarnation, become stale after it disappears, and must not be
-persisted. They are not derived from user-facing labels, filesystem UUIDs, or
-mount paths. Native path and metadata fields are byte spans and may not be
-UTF-8.
+IDs are opaque and catalog-scoped. Drive and block-device IDs track the
+observed kernel device number and udev initialization time. Volume IDs also
+include filesystem type and UUID, so reformatting a device produces a different
+volume ID even when the block-device incarnation remains the same. IDs must
+not be persisted. They are not derived from user-facing labels or mount paths.
+Native path and metadata fields are byte spans and may not be UTF-8.
 
 Mount options and arbitrary mount-source strings are deliberately not
 collected or exposed because they can contain credentials. A mount's `source`
@@ -118,6 +119,18 @@ properties. If scanning fails, snapshot retrieval and dispatch report
 `IO_ERROR` instead of presenting the previous snapshot as current. A recoverable
 scan failure can be retried while the worker is alive; a terminal worker failure
 requires recreating the catalog. Synchronize all requests with catalog release.
+
+Storaged may call `plainroot_storage_snapshot_revalidate_volume_v1()` after a
+fresh complete scan and immediately before requesting a mount. It compares the
+selected volume with current udev identity and filesystem metadata, read-only
+state, sysfs path, and the `/dev` block node's current major/minor number. A
+partial snapshot returns `INCOMPLETE`; a missing or changed entity returns
+`STALE`. This revalidation performs metadata lookups only: it does not probe or
+read raw filesystem contents. It cannot detect an on-device reformat if udev's
+cached filesystem properties have not yet been refreshed, so callers must not
+treat it as a raw filesystem signature check. The normal operation path must
+request a fresh catalog snapshot, require it to be complete, then revalidate
+immediately before acting.
 
 See `include/plainroot/storage/storage.h` for the complete ownership, threading,
 and result contracts.
