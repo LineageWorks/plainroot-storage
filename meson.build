@@ -45,6 +45,12 @@ install_headers(
   subdir: 'plainroot/storage',
 )
 
+install_headers(
+  'include/plainroot/storage/network_client_export.h',
+  'include/plainroot/storage/network_client.h',
+  subdir: 'plainroot/storage',
+)
+
 pkg = import('pkgconfig')
 pkg.generate(
   storage_library,
@@ -68,6 +74,32 @@ storage_client_library = shared_library(
     (meson.current_source_dir() / 'plainroot-storage-client.map')],
   link_depends: files('plainroot-storage-client.map'),
   install: true,
+)
+
+storage_network_client_library = shared_library(
+  'plainroot-storage-network-client',
+  'src/network_client.cpp',
+  include_directories: public_inc,
+  dependencies: systemd_dep,
+  cpp_args: ['-DPLAINROOT_STORAGE_NETWORK_CLIENT_BUILD',
+             '-fvisibility-inlines-hidden'],
+  gnu_symbol_visibility: 'hidden',
+  version: meson.project_version(),
+  soversion: '0',
+  link_args: ['-Wl,--version-script=' +
+    (meson.current_source_dir() / 'plainroot-storage-network-client.map')],
+  link_depends: files('plainroot-storage-network-client.map'),
+  install: true,
+)
+
+pkg.generate(
+  storage_network_client_library,
+  name: 'plainroot-storage-network-client',
+  description: 'Asynchronous sd-bus client for user network mounts',
+  version: meson.project_version(),
+  subdirs: '.',
+  requires: ['plainroot-storage >= 0.1.0'],
+  requires_private: [systemd_dep],
 )
 
 pkg.generate(

@@ -51,7 +51,8 @@ state.
 ## Build
 
 The private build dependencies are libudev, libmount, libsystemd, and the C++
-thread library. The catalog and D-Bus client are separate shared libraries.
+thread library. The catalog, local-storage D-Bus client, and user-network D-Bus
+client are separate shared libraries.
 The client parses `plainroot-storaged` snapshots over `sd-bus`, without GIO or
 GLib. Public consumers use the matching headers and pkg-config modules:
 
@@ -62,6 +63,7 @@ meson test -C build --print-errorlogs
 meson install -C build
 pkg-config --cflags --libs plainroot-storage
 pkg-config --cflags --libs plainroot-storage-client
+pkg-config --cflags --libs plainroot-storage-network-client
 ```
 
 The `plainroot-storage-client` module offers an asynchronous typed client for
@@ -84,6 +86,17 @@ request and status delivery, callback ordering, cancellation, and typed method
 errors. If the bus connection itself terminates, recreate the client after the
 bus is available again. See `include/plainroot/storage/client.h` for the
 threading and ownership contract.
+
+The `plainroot-storage-network-client` module asynchronously talks to
+`plainroot-networkd` on the user bus. It queues typed SFTP connect, disconnect,
+operation-query, cancellation, and mount-snapshot requests. Its worker emits a
+borrowed eventfd; dispatch delivers request completions, coalesced operation
+updates, mount-list changes, and service errors on the creating thread. Network
+mount snapshots are immutable and retainable. Endpoint inputs are copied by
+the request API; mount and operation IDs are opaque byte spans. See
+`include/plainroot/storage/network_client.h` for the ownership contract. The
+client and daemon currently compile, but their live D-Bus and SSHFS behavior
+has not been accepted on a host with `sshfs` installed.
 
 The catalog watcher test creates and removes a temporary `tmpfs` mount in a
 private user and mount namespace. The host mount namespace is not changed. The
