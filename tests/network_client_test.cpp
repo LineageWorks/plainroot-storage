@@ -508,6 +508,16 @@ bool test_network_client() {
            event.result == PLAINROOT_STORAGE_OK &&
            event.operation_id == kDisconnectId;
   }));
+  CHECK(pump_until(client, log, [&] {
+    return has_event(log, [](const SeenEvent &event) {
+      return event.type == PLAINROOT_STORAGE_NETWORK_EVENT_OPERATION_CHANGED &&
+             event.operation_id == kDisconnectId &&
+             event.operation_kind ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_DISCONNECT &&
+             event.operation_state ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_UNMOUNTING;
+    });
+  }));
   CHECK(has_event(log, [](const SeenEvent &event) {
     return event.type == PLAINROOT_STORAGE_NETWORK_EVENT_OPERATION_CHANGED &&
            event.operation_id == kDisconnectId &&
