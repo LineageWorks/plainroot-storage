@@ -126,6 +126,21 @@ test(
   timeout: 15,
 )
 
+storage_network_client_tests = executable(
+  'plainroot-storage-network-client-tests',
+  'tests/network_client_test.cpp',
+  include_directories: public_inc,
+  dependencies: systemd_dep,
+  link_with: storage_network_client_library,
+)
+test(
+  'Network storage client receives operations and mount events',
+  find_program('bash'),
+  args: [files('tests/run_storage_client_test.sh'),
+         storage_network_client_tests.full_path()],
+  timeout: 20,
+)
+
 executable(
   'plainroot-storage-inspect',
   'src/storage_inspect.cpp',

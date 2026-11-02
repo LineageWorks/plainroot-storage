@@ -98,6 +98,13 @@ the request API; mount and operation IDs are opaque byte spans. See
 client and daemon currently compile, but their live D-Bus and SSHFS behavior
 has not been accepted on a host with `sshfs` installed.
 
+The isolated network-client D-Bus test uses a mock `org.plainroot.Networkd`
+service. It covers the method signatures and copied SFTP endpoint inputs,
+request completions, operation-change signals, mount revision refresh and
+snapshot ownership, disconnect and cancellation requests, typed dependency
+errors, and callback delivery on the creating thread. It validates the client
+contract; it does not exercise `plainroot-networkd` or a user systemd manager.
+
 The catalog watcher test creates and removes a temporary `tmpfs` mount in a
 private user and mount namespace. The host mount namespace is not changed. The
 test is skipped when unprivileged user or mount namespaces are unavailable;
