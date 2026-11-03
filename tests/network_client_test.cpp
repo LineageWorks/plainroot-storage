@@ -213,6 +213,12 @@ int connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
                                 PLAINROOT_STORAGE_NETWORK_OPERATION_CONNECTING,
                                 PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE,
                                 kMountPath);
+  if (result >= 0 && std::strcmp(host, "mount-failed.example") == 0)
+    result = sd_bus_emit_signal(
+        service.bus, kObjectPath, kInterface, "OperationChanged", "ssuuus",
+        kConnectId, kMountId, PLAINROOT_STORAGE_NETWORK_OPERATION_CONNECT,
+        PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED,
+        PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_MOUNT_FAILED, kMountPath);
   return result < 0 ? result : 1;
 }
 
@@ -543,6 +549,21 @@ bool test_network_client() {
     return event.request_id == failed_request &&
            event.result == PLAINROOT_STORAGE_NOT_SUPPORTED &&
            event.native_code == ENOSYS;
+  }));
+
+  request_id = 0;
+  CHECK(plainroot_storage_network_client_connect_sftp_v1(
+            client, "mount-failed.example", "alex", 22, "/docs",
+            &request_id, &error) == PLAINROOT_STORAGE_OK);
+  CHECK(pump_until(client, log, [&] {
+    return has_event(log, [&](const SeenEvent &event) {
+      return event.type == PLAINROOT_STORAGE_NETWORK_EVENT_OPERATION_CHANGED &&
+             event.operation_id == kConnectId &&
+             event.operation_state ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED &&
+             event.operation_error ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_MOUNT_FAILED;
+    });
   }));
 
   CHECK(log.callbacks_on_owner && log.event_structures_valid);
