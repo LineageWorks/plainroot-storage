@@ -2,6 +2,7 @@
 
 #include <plainroot/storage/storage.h>
 
+#include <charconv>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 
@@ -12,6 +13,17 @@
 #include <utility>
 
 namespace plainroot::storage::detail {
+
+inline bool parse_initialized_timestamp(std::string_view value,
+                                        uint64_t &timestamp) noexcept {
+  if (value.empty()) return false;
+  uint64_t parsed = 0;
+  const auto [end, error] =
+      std::from_chars(value.data(), value.data() + value.size(), parsed);
+  if (error != std::errc{} || end != value.data() + value.size()) return false;
+  timestamp = parsed;
+  return true;
+}
 
 struct IdRegistry {
   uint64_t next = 0;

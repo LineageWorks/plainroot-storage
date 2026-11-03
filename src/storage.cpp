@@ -142,6 +142,15 @@ bool parse_u64(const char *text, uint64_t &value) {
   return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
+uint64_t initialized_timestamp_usec(udev_device *device) {
+  uint64_t timestamp = 0;
+  (void)plainroot::storage::detail::parse_initialized_timestamp(
+      value_or_empty(udev_device_get_property_value(device,
+                                                     "USEC_INITIALIZED")),
+      timestamp);
+  return timestamp;
+}
+
 std::string entity_identity(char kind, std::string_view identity) {
   std::string key(1, kind);
   key.push_back('|');
@@ -151,8 +160,7 @@ std::string entity_identity(char kind, std::string_view identity) {
 
 std::string device_identity(udev_device *device) {
   return plainroot::storage::detail::device_identity(
-      udev_device_get_devnum(device),
-      udev_device_get_usec_since_initialized(device));
+      udev_device_get_devnum(device), initialized_timestamp_usec(device));
 }
 
 void append_part(std::string &key, std::string_view part) {
@@ -412,8 +420,7 @@ std::unique_ptr<plainroot_storage_snapshot> build_snapshot(
             device.value)));
         block.minor_number = static_cast<uint32_t>(minor(udev_device_get_devnum(
             device.value)));
-        block.initialized_usec =
-            udev_device_get_usec_since_initialized(device.value);
+        block.initialized_usec = initialized_timestamp_usec(device.value);
         if (value_or_empty(devtype) == "partition")
           block.flags |= PLAINROOT_STORAGE_BLOCK_PARTITION;
         if (value_or_empty(udev_device_get_sysattr_value(device.value, "ro")) ==
@@ -1097,7 +1104,7 @@ plainroot_storage_snapshot_revalidate_volume_v1(
         plainroot::storage::detail::VolumeMetadataIdentity{
             static_cast<uint32_t>(major(current_devnum)),
             static_cast<uint32_t>(minor(current_devnum)),
-            udev_device_get_usec_since_initialized(current.value),
+            initialized_timestamp_usec(current.value),
             current_node,
             current_syspath,
             current_filesystem_type,

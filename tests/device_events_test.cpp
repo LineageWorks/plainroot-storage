@@ -26,8 +26,16 @@ int main() {
   using plainroot::storage::detail::filesystem_volume_identity;
   using plainroot::storage::detail::IdRegistry;
   using plainroot::storage::detail::process_device_event;
+  using plainroot::storage::detail::parse_initialized_timestamp;
   using plainroot::storage::detail::same_volume_metadata;
   using plainroot::storage::detail::VolumeMetadataIdentity;
+
+  uint64_t initialized_timestamp = 0;
+  CHECK(parse_initialized_timestamp("892224580941", initialized_timestamp));
+  CHECK(initialized_timestamp == 892224580941ULL);
+  CHECK(!parse_initialized_timestamp("", initialized_timestamp));
+  CHECK(!parse_initialized_timestamp("892224580941x", initialized_timestamp));
+  CHECK(!parse_initialized_timestamp("-1", initialized_timestamp));
 
   const std::string old_identity = device_identity(makedev(8, 7), 1000);
   const std::string other_identity = device_identity(makedev(8, 8), 1000);
