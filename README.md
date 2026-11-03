@@ -95,8 +95,13 @@ updates, mount-list changes, and service errors on the creating thread. Network
 mount snapshots are immutable and retainable. Endpoint inputs are copied by
 the request API; mount and operation IDs are opaque byte spans. See
 `include/plainroot/storage/network_client.h` for the ownership contract. The
-client and daemon currently compile, but their live D-Bus and SSHFS behavior
-has not been accepted on a host with `sshfs` installed.
+client and daemon build without GIO. Live checks verified user-systemd
+activation, a strict-host-key SFTP handshake, and failure cleanup when the
+host's FUSE setup denied an SSHFS mount. The production service also mounted
+`localhost:/etc`, read `/etc/os-release`, and disconnected successfully in an
+isolated user and mount namespace using a fake user-systemd manager. A normal
+host-session SSHFS mount remains blocked by the host's `fusermount3` policy;
+see the storage roadmap for the complete evidence and remaining acceptance.
 
 The isolated network-client D-Bus test uses a mock `org.plainroot.Networkd`
 service. It covers the method signatures and copied SFTP endpoint inputs,
@@ -104,6 +109,8 @@ request completions, operation-change signals, mount revision refresh and
 snapshot ownership, disconnect and cancellation requests, typed dependency
 errors, and callback delivery on the creating thread. It validates the client
 contract; it does not exercise `plainroot-networkd` or a user systemd manager.
+Separate service-level checks cover the production daemon and a user-systemd
+manager, including a real SSHFS mount in an isolated namespace.
 
 The catalog watcher test creates and removes a temporary `tmpfs` mount in a
 private user and mount namespace. The host mount namespace is not changed. The
