@@ -305,6 +305,7 @@ const sd_bus_vtable kNetworkVtable[] = {
 };
 
 bool start_mock_service(MockNetworkService &service) {
+  service.stopping.store(false);
   if (sd_bus_open_user(&service.bus) < 0) return false;
   if (sd_bus_add_object_vtable(service.bus, &service.object_slot, kObjectPath,
                                kInterface, kNetworkVtable, &service) < 0)
@@ -601,6 +602,38 @@ bool test_network_client() {
     CHECK(service.disconnect_calls == 1U && service.operation_calls == 1U &&
           service.cancel_calls == 1U && service.mounts_calls >= 2U);
   }
+
+  const size_t events_before_loss = log.events.size();
+  stop_mock_service(service);
+  CHECK(pump_until(client, log, [&] {
+    for (size_t index = events_before_loss; index < log.events.size(); ++index) {
+      const SeenEvent &event = log.events[index];
+      if (event.type == PLAINROOT_STORAGE_NETWORK_EVENT_ERROR &&
+          event.result == PLAINROOT_STORAGE_NOT_READY &&
+          event.native_code == ENOENT)
+        return true;
+    }
+    return false;
+  }));
+  plainroot_storage_network_mount_snapshot *unavailable_snapshot = nullptr;
+  CHECK(plainroot_storage_network_client_get_mounts_v1(
+            client, &unavailable_snapshot, &error) ==
+        PLAINROOT_STORAGE_NOT_READY);
+  CHECK(unavailable_snapshot == nullptr);
+
+  CHECK(start_mock_service(service));
+  CHECK(pump_until(client, log, [&] {
+    plainroot_storage_network_mount_snapshot *restored = nullptr;
+    if (plainroot_storage_network_client_get_mounts_v1(client, &restored,
+                                                       &error) !=
+        PLAINROOT_STORAGE_OK)
+      return false;
+    const bool ready =
+        plainroot_storage_network_mount_snapshot_revision_v1(restored) == 3U &&
+        plainroot_storage_network_mount_snapshot_count_v1(restored) == 1U;
+    plainroot_storage_network_mount_snapshot_release_v1(restored);
+    return ready;
+  }));
   return true;
 }
 

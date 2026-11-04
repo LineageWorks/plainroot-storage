@@ -45,8 +45,8 @@ struct MockService {
 
 struct SeenSnapshots {
   unsigned int count = 0;
-  uint64_t revisions[6]{};
-  uint32_t change_flags[6]{};
+  uint64_t revisions[8]{};
+  uint32_t change_flags[8]{};
   bool records_valid = true;
   bool callback_on_owner_thread = true;
   std::thread::id owner_thread = std::this_thread::get_id();
@@ -360,7 +360,7 @@ void record_snapshot(const plainroot_storage_client_snapshot *snapshot,
   auto &seen = *static_cast<SeenSnapshots *>(userdata);
   seen.callback_on_owner_thread &=
       std::this_thread::get_id() == seen.owner_thread;
-  if (seen.count < 6) {
+  if (seen.count < 8) {
     plainroot_storage_snapshot_info_v1 info{};
     info.struct_size = sizeof(info);
     if (plainroot_storage_client_snapshot_get_info_v1(snapshot, &info) !=
@@ -477,7 +477,8 @@ bool pump_until_operation_events(MockService &service,
 }
 
 bool pump_until(MockService &service, plainroot_storage_client *client,
-                SeenSnapshots &seen, unsigned int expected_count) {
+                SeenSnapshots &seen, unsigned int expected_count,
+                bool allow_not_ready = false) {
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(3);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -500,6 +501,8 @@ bool pump_until(MockService &service, plainroot_storage_client *client,
     size_t dispatched = 0;
     const auto dispatch_result = plainroot_storage_client_dispatch_v1(
         client, record_snapshot, &seen, &dispatched, nullptr);
+    if (dispatch_result == PLAINROOT_STORAGE_NOT_READY && allow_not_ready)
+      continue;
     if (dispatch_result != PLAINROOT_STORAGE_OK) {
       std::cerr << "FAIL: client dispatch returned " << dispatch_result << '\n';
       return false;
@@ -545,6 +548,37 @@ bool pump_until_not_ready(MockService &service,
     }
   }
   std::cerr << "FAIL: timed out waiting for service not-ready error\n";
+  return false;
+}
+
+bool pump_until_owner_lost(plainroot_storage_client *client,
+                           SeenSnapshots &seen) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  const int fd = plainroot_storage_client_notification_fd_v1(client);
+  while (std::chrono::steady_clock::now() < deadline) {
+    pollfd descriptor{fd, POLLIN, 0};
+    const int poll_result = poll(&descriptor, 1, 20);
+    if (poll_result < 0)
+      return false;
+    if (poll_result == 0 || (descriptor.revents & POLLIN) == 0)
+      continue;
+
+    size_t dispatched = 0;
+    plainroot_storage_error_v1 error{};
+    error.struct_size = sizeof(error);
+    const auto dispatch_result = plainroot_storage_client_dispatch_v1(
+        client, record_snapshot, &seen, &dispatched, &error);
+    if (dispatch_result == PLAINROOT_STORAGE_NOT_READY)
+      return require(dispatched == 0 && error.native_code == ENOENT,
+                     "service loss is dispatched as not-ready");
+    if (dispatch_result != PLAINROOT_STORAGE_OK) {
+      std::cerr << "FAIL: expected owner-loss not-ready, got "
+                << dispatch_result << '\n';
+      return false;
+    }
+  }
+  std::cerr << "FAIL: timed out waiting for service owner loss\n";
   return false;
 }
 
@@ -944,7 +978,7 @@ int main() {
     stop_mock(service);
     passed = require(start_mock(service),
                      "restart service with a fresh catalog revision") &&
-             pump_until(service, client, seen, 6) &&
+             pump_until(service, client, seen, 6, true) &&
              require(seen.revisions[5] == 1,
                      "service restart accepts a reset catalog revision") &&
              require(seen.change_flags[5] == PLAINROOT_STORAGE_CHANGE_RESCAN,
@@ -957,6 +991,22 @@ int main() {
                      "get the cached immutable snapshot");
   }
   plainroot_storage_client_snapshot_release_v1(snapshot);
+
+  if (passed) {
+    stop_mock(service);
+    passed = pump_until_owner_lost(client, seen) &&
+             require(seen.count == 6,
+                     "service loss does not publish a stale snapshot");
+  }
+
+  if (passed) {
+    service.revision = 4;
+    passed = require(start_mock(service),
+                     "restore service after owner loss") &&
+             pump_until(service, client, seen, 7, true) &&
+             require(seen.revisions[6] == 4,
+                     "client refreshes after service returns");
+  }
   plainroot_storage_client_destroy_v1(client);
   stop_mock(service);
   if (!passed)

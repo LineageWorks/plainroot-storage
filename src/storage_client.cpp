@@ -607,8 +607,9 @@ int on_name_owner_changed(sd_bus_message *message, void *userdata,
   (void)old_owner;
   if (result <= 0)
     return result < 0 ? result : 0;
-  if (name == nullptr || new_owner == nullptr ||
-      std::strcmp(name, kBusName) != 0 || new_owner[0] == '\0')
+  if (name == nullptr || old_owner == nullptr || new_owner == nullptr ||
+      std::strcmp(name, kBusName) != 0 ||
+      (old_owner[0] == '\0' && new_owner[0] == '\0'))
     return 0;
   ++client.service_generation;
   client.latest_announced_revision = 0;
@@ -617,10 +618,18 @@ int on_name_owner_changed(sd_bus_message *message, void *userdata,
   {
     std::lock_guard lock(client.mutex);
     client.pending_operation_statuses.clear();
+    if (old_owner[0] != '\0')
+      client.pending_change_flags = 0;
   }
-  client.worker_pending_flags |= PLAINROOT_STORAGE_CHANGE_RESCAN;
-  if (!client.snapshot_in_flight)
-    (void)request_snapshot_async(&client);
+  if (old_owner[0] != '\0')
+    report_error(&client, PLAINROOT_STORAGE_NOT_READY, ENOENT);
+  if (new_owner[0] == '\0') {
+    client.worker_pending_flags = 0;
+  } else {
+    client.worker_pending_flags |= PLAINROOT_STORAGE_CHANGE_RESCAN;
+    if (!client.snapshot_in_flight)
+      (void)request_snapshot_async(&client);
+  }
   return 1;
 }
 

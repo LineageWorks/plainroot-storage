@@ -139,8 +139,9 @@ plainroot_storage_network_client_dispatch_v1(
     plainroot_storage_network_callback_v1 callback, void *user_data,
     size_t *dispatched, plainroot_storage_error_v1 *error);
 
-/* Returns the latest immutable network mount list, or NOT_READY until the
- * initial user-bus snapshot has arrived. */
+/* Returns the latest immutable network mount list, or NOT_READY until a
+ * snapshot has arrived and whenever the service owner is unavailable. A new
+ * service owner triggers an automatic refresh. */
 PLAINROOT_STORAGE_NETWORK_CLIENT_API plainroot_storage_result_v1
 plainroot_storage_network_client_get_mounts_v1(
     plainroot_storage_network_client *client,

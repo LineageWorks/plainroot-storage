@@ -77,6 +77,7 @@ struct PendingCall {
   plainroot_storage_network_client *client = nullptr;
   Request request;
   sd_bus_slot *slot = nullptr;
+  uint64_t service_generation = 0;
 };
 
 } // namespace
@@ -109,6 +110,7 @@ struct plainroot_storage_network_client {
   sd_bus_slot *mounts_slot = nullptr;
   sd_bus_slot *owner_slot = nullptr;
   std::unordered_map<PendingCall *, std::unique_ptr<PendingCall>> in_flight;
+  uint64_t service_generation = 0;
   bool refresh_requested = false;
 };
 
@@ -379,6 +381,15 @@ int on_method_reply(sd_bus_message *reply, void *userdata,
   const Request &request = pending->request;
   pending->slot = sd_bus_slot_unref(pending->slot);
 
+  if (pending->service_generation != client->service_generation) {
+    client->in_flight.erase(pending);
+    if (request.internal)
+      client->refresh_requested = true;
+    else
+      complete_request(client, request, PLAINROOT_STORAGE_NOT_READY, ENOENT);
+    return 1;
+  }
+
   const sd_bus_error *error =
       return_error != nullptr && sd_bus_error_is_set(return_error)
           ? return_error
@@ -510,10 +521,26 @@ int on_name_owner_changed(sd_bus_message *message, void *userdata,
   const char *new_owner = nullptr;
   const int result =
       sd_bus_message_read(message, "sss", &name, &old_owner, &new_owner);
-  (void)old_owner;
-  if (result <= 0 || name == nullptr || new_owner == nullptr)
+  if (result <= 0 || name == nullptr || old_owner == nullptr ||
+      new_owner == nullptr)
     return result < 0 ? result : 0;
-  if (std::strcmp(name, kBusName) == 0 && new_owner[0] != '\0')
+  if (std::strcmp(name, kBusName) != 0 ||
+      (old_owner[0] == '\0' && new_owner[0] == '\0'))
+    return 0;
+  ++client->service_generation;
+
+  plainroot_storage_network_mount_snapshot *previous = nullptr;
+  {
+    std::lock_guard lock(client->mutex);
+    previous = client->latest_mounts;
+    client->latest_mounts = nullptr;
+    client->pending_mounts_event = false;
+    client->pending_mounts_revision = 0;
+  }
+  plainroot_storage_network_mount_snapshot_release_v1(previous);
+  if (old_owner[0] != '\0')
+    report_error(client, PLAINROOT_STORAGE_NOT_READY, ENOENT);
+  if (new_owner[0] != '\0')
     client->refresh_requested = true;
   return 1;
 }
@@ -570,6 +597,7 @@ int start_request(plainroot_storage_network_client *client, Request request) {
     pending = std::make_unique<PendingCall>();
     pending->client = client;
     pending->request = std::move(request);
+    pending->service_generation = client->service_generation;
   } catch (...) {
     sd_bus_message_unref(message);
     complete_request(client, request, PLAINROOT_STORAGE_OUT_OF_MEMORY, ENOMEM);

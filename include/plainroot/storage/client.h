@@ -130,10 +130,10 @@ plainroot_storage_client_request_snapshot_v1(
  * snapshot; retain it to keep it. If an operation callback is registered,
  * dispatch also delivers queued request completions and the latest coalesced
  * status for each changed operation. `dispatched` counts all callbacks
- * invoked. A service method error is returned with no snapshot callback;
- * explicitly request another snapshot to retry. A replacement service owner
- * triggers an automatic full-snapshot request. Calling with no pending
- * notification succeeds with dispatched set to zero. */
+ * invoked. A service method error, including service-owner loss, is returned
+ * with no snapshot callback; explicitly request another snapshot to retry.
+ * A replacement service owner triggers an automatic full-snapshot request.
+ * Calling with no pending notification succeeds with dispatched set to zero. */
 PLAINROOT_STORAGE_CLIENT_API plainroot_storage_result_v1
 plainroot_storage_client_dispatch_v1(
     plainroot_storage_client *client,
