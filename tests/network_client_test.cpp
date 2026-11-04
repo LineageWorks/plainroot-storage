@@ -566,6 +566,35 @@ bool test_network_client() {
     });
   }));
 
+  // A consumer can close while a share is active. Destroying its observer
+  // must release local client resources without requesting a disconnect.
+  set_mounts(service,
+             {{kMountId, kMountPath, "files.example", "alex", "/docs"}},
+             3U);
+  plainroot_storage_network_client *observer = nullptr;
+  CHECK(plainroot_storage_network_client_create_v1(&observer, &error) ==
+        PLAINROOT_STORAGE_OK);
+  CHECK(observer != nullptr);
+  EventLog observer_log;
+  CHECK(pump_until(observer, observer_log, [&] {
+    plainroot_storage_network_mount_snapshot *active = nullptr;
+    if (plainroot_storage_network_client_get_mounts_v1(observer, &active,
+                                                       &error) !=
+        PLAINROOT_STORAGE_OK)
+      return false;
+    const bool ready =
+        plainroot_storage_network_mount_snapshot_revision_v1(active) == 3U &&
+        plainroot_storage_network_mount_snapshot_count_v1(active) == 1U;
+    plainroot_storage_network_mount_snapshot_release_v1(active);
+    return ready;
+  }));
+  plainroot_storage_network_client_destroy_v1(observer);
+  {
+    std::lock_guard lock(service.mutex);
+    CHECK(service.disconnect_calls == 1U && service.mounts.size() == 1U &&
+          service.mounts.front().id == kMountId);
+  }
+
   CHECK(log.callbacks_on_owner && log.event_structures_valid);
   {
     std::lock_guard lock(service.mutex);

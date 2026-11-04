@@ -163,7 +163,10 @@ plainroot_storage_network_mount_snapshot_get_v1(
     const plainroot_storage_network_mount_snapshot *snapshot, size_t index,
     plainroot_storage_network_mount_v1 *output);
 
-/* Do not overlap destruction with API calls using the same handle. */
+/* Destroys this client's local workers, requests, and snapshots. It does not
+ * disconnect or otherwise change any network mounts; those persist until an
+ * explicit disconnect request or service-side cleanup. Do not overlap
+ * destruction with API calls using the same handle. */
 PLAINROOT_STORAGE_NETWORK_CLIENT_API void
 plainroot_storage_network_client_destroy_v1(
     plainroot_storage_network_client *client);
