@@ -196,6 +196,10 @@ int connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
     return sd_bus_reply_method_errorf(
         call, "org.plainroot.Networkd.Error.DependencyUnavailable",
         "sshfs unavailable");
+  if (std::strcmp(host, "fuse-unavailable.example") == 0)
+    return sd_bus_reply_method_errorf(
+        call, "org.plainroot.Networkd.Error.FuseUnavailable",
+        "FUSE mounting unavailable");
   {
     std::lock_guard lock(service.mutex);
     ++service.connect_calls;
@@ -550,6 +554,24 @@ bool test_network_client() {
     return event.request_id == failed_request &&
            event.result == PLAINROOT_STORAGE_NOT_SUPPORTED &&
            event.native_code == ENOSYS;
+  }));
+
+  request_id = 0;
+  CHECK(plainroot_storage_network_client_connect_sftp_v1(
+            client, "fuse-unavailable.example", "alex", 22, "/docs",
+            &request_id, &error) == PLAINROOT_STORAGE_OK);
+  const uint64_t fuse_unavailable_request = request_id;
+  CHECK(pump_until(client, log, [&] {
+    return has_event(log, [&](const SeenEvent &event) {
+      return event.type == PLAINROOT_STORAGE_NETWORK_EVENT_REQUEST_COMPLETED &&
+             event.request_kind == PLAINROOT_STORAGE_NETWORK_REQUEST_CONNECT &&
+             event.request_id == fuse_unavailable_request;
+    });
+  }));
+  CHECK(has_event(log, [&](const SeenEvent &event) {
+    return event.request_id == fuse_unavailable_request &&
+           event.result == PLAINROOT_STORAGE_NOT_SUPPORTED &&
+           event.native_code == ENODEV;
   }));
 
   request_id = 0;

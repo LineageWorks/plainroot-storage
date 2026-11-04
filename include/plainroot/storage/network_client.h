@@ -67,6 +67,8 @@ typedef struct plainroot_storage_network_event_v1 {
   uint32_t operation_state;
   uint32_t operation_error;
   plainroot_storage_result_v1 result;
+  /* errno-style detail for request failures; ENODEV indicates that Networkd
+   * found no usable FUSE mount capability in the current session. */
   int32_t native_code;
   uint64_t request_id;
   uint64_t mount_revision;

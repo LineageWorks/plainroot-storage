@@ -248,6 +248,11 @@ plainroot_storage_result_v1 map_bus_error(const sd_bus_error *error,
       *native_code = ENOSYS;
     return PLAINROOT_STORAGE_NOT_SUPPORTED;
   }
+  if (name.ends_with(".FuseUnavailable")) {
+    if (native_code != nullptr)
+      *native_code = ENODEV;
+    return PLAINROOT_STORAGE_NOT_SUPPORTED;
+  }
   if (name == "org.freedesktop.DBus.Error.ServiceUnknown" ||
       name == "org.freedesktop.DBus.Error.NameHasNoOwner" ||
       name == "org.freedesktop.DBus.Error.NoReply") {
