@@ -56,7 +56,7 @@ typedef enum plainroot_storage_operation_error_v1 {
   PLAINROOT_STORAGE_OPERATION_ERROR_UNSUPPORTED_FILESYSTEM = 5,
   PLAINROOT_STORAGE_OPERATION_ERROR_ALREADY_MOUNTED = 6,
   PLAINROOT_STORAGE_OPERATION_ERROR_MOUNT_NOT_OWNED = 7,
-  /* Reserved until real systemd busy-unmount classification is verified. */
+  /* Normal unmount cannot proceed while a process is using the mount. */
   PLAINROOT_STORAGE_OPERATION_ERROR_BUSY = 8,
   PLAINROOT_STORAGE_OPERATION_ERROR_SYSTEMD_FAILED = 9,
   PLAINROOT_STORAGE_OPERATION_ERROR_CANCELLED = 10,
