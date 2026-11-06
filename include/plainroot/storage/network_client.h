@@ -57,6 +57,8 @@ typedef enum plainroot_storage_network_operation_error_v1 {
   /* SSHFS did not establish the mount. This can include remote-side and local
    * FUSE failures; the service does not expose subprocess diagnostics. */
   PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_MOUNT_FAILED = 9,
+  /* A disconnect was refused because the SSHFS mount remains in use. */
+  PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_BUSY = 10,
 } plainroot_storage_network_operation_error_v1;
 
 typedef struct plainroot_storage_network_event_v1 {

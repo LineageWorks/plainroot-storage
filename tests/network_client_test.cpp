@@ -248,6 +248,13 @@ int disconnect(sd_bus_message *call, void *userdata, sd_bus_error *) {
                                 PLAINROOT_STORAGE_NETWORK_OPERATION_UNMOUNTING,
                                 PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_NONE,
                                 kMountPath);
+  if (result >= 0)
+    result = sd_bus_emit_signal(
+        service.bus, kObjectPath, kInterface, "OperationChanged", "ssuuus",
+        kDisconnectId, kMountId,
+        PLAINROOT_STORAGE_NETWORK_OPERATION_DISCONNECT,
+        PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED,
+        PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_BUSY, kMountPath);
   return result < 0 ? result : 1;
 }
 
@@ -536,6 +543,18 @@ bool test_network_client() {
                PLAINROOT_STORAGE_NETWORK_OPERATION_DISCONNECT &&
            event.operation_state ==
                PLAINROOT_STORAGE_NETWORK_OPERATION_UNMOUNTING;
+  }));
+  CHECK(pump_until(client, log, [&] {
+    return has_event(log, [](const SeenEvent &event) {
+      return event.type == PLAINROOT_STORAGE_NETWORK_EVENT_OPERATION_CHANGED &&
+             event.operation_id == kDisconnectId &&
+             event.operation_kind ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_DISCONNECT &&
+             event.operation_state ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_FAILED &&
+             event.operation_error ==
+                 PLAINROOT_STORAGE_NETWORK_OPERATION_ERROR_BUSY;
+    });
   }));
 
   request_id = 0;
