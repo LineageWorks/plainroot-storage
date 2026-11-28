@@ -117,12 +117,13 @@ storage_client_tests = executable(
   include_directories: public_inc,
   dependencies: systemd_dep,
   link_with: storage_client_library,
+  build_by_default: get_option('build_tests'),
 )
 test(
   'Storage client receives snapshots and operation events',
   find_program('bash'),
   args: [files('tests/run_storage_client_test.sh'),
-         storage_client_tests.full_path()],
+         storage_client_tests],
   timeout: 15,
 )
 
@@ -132,12 +133,13 @@ storage_network_client_tests = executable(
   include_directories: public_inc,
   dependencies: systemd_dep,
   link_with: storage_network_client_library,
+  build_by_default: get_option('build_tests'),
 )
 test(
   'Network storage client receives operations and mount events',
   find_program('bash'),
   args: [files('tests/run_storage_client_test.sh'),
-         storage_network_client_tests.full_path()],
+         storage_network_client_tests],
   timeout: 20,
 )
 
@@ -155,12 +157,13 @@ storage_catalog_mount_watch_tests = executable(
   'tests/catalog_mount_watch_test.cpp',
   include_directories: public_inc,
   link_with: storage_library,
+  build_by_default: get_option('build_tests'),
 )
 test(
   'Storage catalog observes private mount addition and removal',
   find_program('bash'),
   args: [files('tests/run_catalog_mount_watch_test.sh'),
-         storage_catalog_mount_watch_tests.full_path()],
+         storage_catalog_mount_watch_tests],
   timeout: 30,
 )
 
@@ -169,5 +172,6 @@ storage_device_event_tests = executable(
   'tests/device_events_test.cpp',
   include_directories: [public_inc, include_directories('src')],
   link_with: storage_library,
+  build_by_default: get_option('build_tests'),
 )
 test('Storage catalog device event identity handling', storage_device_event_tests)
