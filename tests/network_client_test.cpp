@@ -200,6 +200,12 @@ int connect_sftp(sd_bus_message *call, void *userdata, sd_bus_error *) {
     return sd_bus_reply_method_errorf(
         call, "org.plainroot.Networkd.Error.FuseUnavailable",
         "FUSE mounting unavailable");
+  if (std::strcmp(host, "owner-change.example") == 0) {
+    // The client receives NameOwnerChanged before this connection's late reply.
+    const int result = sd_bus_release_name(service.bus, kBusName);
+    if (result < 0) return result;
+    return sd_bus_reply_method_return(call, "s", kConnectId);
+  }
   {
     std::lock_guard lock(service.mutex);
     ++service.connect_calls;
@@ -629,7 +635,19 @@ bool test_network_client() {
   }
 
   const size_t events_before_loss = log.events.size();
-  stop_mock_service(service);
+  uint64_t pending_request = 0;
+  CHECK(plainroot_storage_network_client_connect_sftp_v1(
+            client, "owner-change.example", "alex", 22, "/docs",
+            &pending_request, &error) == PLAINROOT_STORAGE_OK);
+  CHECK(pump_until(client, log, [&] {
+    return has_event(log, [&](const SeenEvent &event) {
+      return event.type == PLAINROOT_STORAGE_NETWORK_EVENT_REQUEST_COMPLETED &&
+             event.request_kind == PLAINROOT_STORAGE_NETWORK_REQUEST_CONNECT &&
+             event.request_id == pending_request &&
+             event.result == PLAINROOT_STORAGE_NOT_READY &&
+             event.native_code == ENOENT;
+    });
+  }));
   CHECK(pump_until(client, log, [&] {
     for (size_t index = events_before_loss; index < log.events.size(); ++index) {
       const SeenEvent &event = log.events[index];
@@ -646,6 +664,7 @@ bool test_network_client() {
         PLAINROOT_STORAGE_NOT_READY);
   CHECK(unavailable_snapshot == nullptr);
 
+  stop_mock_service(service);
   CHECK(start_mock_service(service));
   CHECK(pump_until(client, log, [&] {
     plainroot_storage_network_mount_snapshot *restored = nullptr;
