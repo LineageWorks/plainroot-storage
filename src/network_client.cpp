@@ -387,11 +387,11 @@ int on_method_reply(sd_bus_message *reply, void *userdata,
   pending->slot = sd_bus_slot_unref(pending->slot);
 
   if (pending->service_generation != client->service_generation) {
-    client->in_flight.erase(pending);
     if (request.internal)
       client->refresh_requested = true;
     else
       complete_request(client, request, PLAINROOT_STORAGE_NOT_READY, ENOENT);
+    client->in_flight.erase(pending);
     return 1;
   }
 
