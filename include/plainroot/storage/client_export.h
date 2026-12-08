@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief Symbol visibility annotations for the Storage client library.
+ */
+
 #ifndef PLAINROOT_STORAGE_CLIENT_EXPORT_H
 #define PLAINROOT_STORAGE_CLIENT_EXPORT_H
 

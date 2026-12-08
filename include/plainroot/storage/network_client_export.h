@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief Symbol visibility annotations for the Networkd client library.
+ */
+
 #ifndef PLAINROOT_STORAGE_NETWORK_CLIENT_EXPORT_H
 #define PLAINROOT_STORAGE_NETWORK_CLIENT_EXPORT_H
 
